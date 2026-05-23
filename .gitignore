@@ -1,0 +1,12 @@
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo
+NOTES.local.md
+scratch/
+node_modules/
+.env
+.env.*
+*.pem
+*.log
