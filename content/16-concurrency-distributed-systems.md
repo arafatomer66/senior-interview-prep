@@ -121,3 +121,87 @@ The hardest category: reasoning about things happening at the same time, on the 
 **Example:** Two nodes both write "set status"; node B's clock is 200ms ahead, so its later-arriving write has an *earlier* timestamp — last-write-wins by wall clock picks the wrong winner. Vector clocks reveal the writes were concurrent (a real conflict to resolve), and Lamport clocks give a consistent total order.
 
 **Interview angle:** "Why not just use timestamps to order events across servers?" → clock drift/skew makes wall-clock ordering unreliable; use logical clocks (Lamport/vector) for causality, or TrueTime for bounded global ordering. Knowing vector clocks distinguish concurrent vs causal events is a strong senior-level signal. Connects to conflict resolution above.
+
+## Thread pools and bounded executors
+
+**Why it matters:** Spawning a thread per task doesn't scale (threads are expensive) and unbounded concurrency causes resource exhaustion. Thread pools are the standard control, and their sizing/queueing is a real production concern.
+
+**Detail:** A **thread pool** reuses a fixed set of worker threads to execute queued tasks, amortizing thread-creation cost and **bounding concurrency** so you don't exhaust memory/CPU. Sizing: CPU-bound work ≈ number of cores; I/O-bound work can run more (threads mostly wait). The pool's **task queue** must be **bounded** — an unbounded queue hides overload (tasks pile up, latency explodes, eventual OOM) instead of applying backpressure. When the queue is full, a **rejection policy** (reject/caller-runs/drop) decides what happens, turning silent overload into explicit backpressure.
+
+**Example:** A web server with a fixed pool of 200 threads and a bounded queue: under a spike, excess requests are rejected fast (429/503) rather than queuing unboundedly until the server OOMs. An unbounded queue would accept everything, latency would climb to minutes, and the server would eventually crash.
+
+**Interview angle:** "Why use a thread pool with a *bounded* queue instead of unlimited threads/queue?" → bound concurrency to avoid resource exhaustion; a bounded queue + rejection policy turns overload into explicit backpressure instead of OOM. Sizing (cores for CPU-bound, more for I/O-bound) and the unbounded-queue trap are the senior signals. Connects to backpressure/load shedding (Scaling).
+
+## Producer-consumer and blocking queues
+
+**Why it matters:** The fundamental pattern for decoupling work rates between threads (and the in-process analog of message queues). Appears constantly in concurrent design.
+
+**Detail:** The **producer-consumer** pattern has producers put work onto a shared **queue** and consumers take from it, decoupling their rates and smoothing bursts. A **blocking queue** (bounded) provides built-in backpressure: producers block when it's full, consumers block when it's empty — naturally throttling fast producers to the consumers' pace. This is the in-memory version of queue-based load leveling, and gets the synchronization right for you (no manual locks). It's how thread pools, logging pipelines, and stream processors are structured internally.
+
+**Example:** A log shipper: app threads (producers) push log events onto a bounded blocking queue; a background thread (consumer) batches and ships them. If shipping slows, the queue fills and producers briefly block (backpressure) rather than buffering unboundedly into OOM — or the policy drops low-priority logs.
+
+**Interview angle:** "How do you safely hand work between threads at different rates?" → producer-consumer with a bounded blocking queue (built-in backpressure: block-when-full/empty), the in-process analog of a message queue. Knowing the *bounded* queue provides backpressure (vs unbounded → OOM) ties it to thread pools and queue-based load leveling.
+
+## Futures, promises, and async/await
+
+**Why it matters:** The modern model for composing asynchronous work without callback hell or blocking threads. Senior fluency in async is expected, along with its pitfalls.
+
+**Detail:** A **future/promise** represents a value that will be available later; you attach continuations or `await` it. **async/await** is syntactic sugar making async code read sequentially while not blocking the underlying thread (the runtime suspends the coroutine and frees the thread to do other work until the awaited result is ready). This is how event-loop runtimes (Node, Python asyncio) handle massive I/O concurrency on few threads. Pitfalls: **blocking inside async code** (a synchronous/CPU-bound call stalls the event loop or starves the pool), forgetting to `await` (fire-and-forget bugs, unhandled rejections), and mixing blocking and async carelessly.
+
+**Example:** `await Promise.all([fetchA(), fetchB()])` runs two I/O calls concurrently on one thread (overlapping their wait time), versus awaiting them sequentially (additive latency). But a CPU-heavy `JSON.parse` of a huge payload inside an async handler blocks Node's event loop, stalling *all* concurrent requests — offload it to a worker.
+
+**Interview angle:** "How does async/await give concurrency without many threads, and what breaks it?" → suspends on I/O and frees the thread (event-loop model), giving high I/O concurrency cheaply; breaks when you do blocking/CPU-bound work inside it (stalls the loop) — offload to workers. Connects to the event loop (Frontend) and concurrency models (APIs).
+
+## The actor model and message passing
+
+**Why it matters:** A fundamentally different concurrency approach — avoid shared mutable state entirely — underlying Erlang/Akka and resilient distributed systems. Shows breadth beyond locks.
+
+**Detail:** In the **actor model**, the unit of concurrency is an **actor**: an isolated entity with private state that communicates *only* by sending immutable **messages** to other actors' mailboxes, processing one message at a time. Because no state is shared, there are **no locks, races, or deadlocks** from shared memory — concurrency bugs shift to message ordering/delivery. Actors are cheap (millions of them), location-transparent (an actor can be local or on another node — natural distribution), and support supervision hierarchies for fault tolerance ("let it crash" + supervisor restarts). This is "share nothing, communicate by messages," the opposite of "share memory, coordinate with locks."
+
+**Example:** WhatsApp (Erlang) handles millions of concurrent connections as lightweight actors/processes, each owning one connection's state, communicating by messages — no shared-memory locking. A crashing actor is isolated and restarted by its supervisor without taking down others.
+
+**Interview angle:** "What's an alternative to lock-based shared-state concurrency?" → the actor model: isolated state + message passing (no shared memory → no races/deadlocks), cheap and location-transparent (natural distribution), with supervision for fault tolerance. Contrasting "share memory + locks" vs "share nothing + messages" is the senior framing. Connects to Go channels (CSP) and message queues.
+
+## Immutability and shared-nothing
+
+**Why it matters:** The simplest way to win at concurrency is to have nothing to synchronize. Seniors prefer eliminating shared mutable state over guarding it with locks.
+
+**Detail:** Most concurrency bugs come from **shared mutable state**. Remove the sharing or the mutability and the bugs disappear: **immutable data** can be read by any number of threads with zero synchronization (no writer to race with); **thread confinement** keeps state owned by one thread; **copy-on-write** and persistent data structures give safe sharing without locks; **shared-nothing** architectures (each worker owns its own state, coordinate by messages) avoid contention entirely. The principle: don't reach for a lock to protect shared mutable state if you can instead make it immutable or unshared.
+
+**Example:** A config object that's replaced wholesale (immutable + atomic reference swap) lets thousands of threads read it lock-free; updating publishes a new immutable object rather than mutating the shared one in place — no read lock, no torn reads, no race.
+
+**Interview angle:** "How do you avoid concurrency bugs without drowning in locks?" → eliminate shared mutable state: immutability (lock-free reads), thread confinement, copy-on-write, shared-nothing + message passing. The mindset — "the best lock is the one you don't need" — is a strong senior signal. Connects to functional/immutable approaches and the actor model.
+
+## Amdahl's law and the limits of parallelism
+
+**Why it matters:** Adding cores has diminishing returns bounded by the serial fraction. Knowing this prevents the naive "just parallelize it / add more cores" answer.
+
+**Detail:** **Amdahl's law**: the maximum speedup from parallelism is capped by the **serial (non-parallelizable) portion** of the work. If 10% must run serially, even infinite cores give at most 10× speedup — the serial 10% dominates. Real systems also pay **coordination overhead** (synchronization, contention, communication) that can make *more* threads *slower* past a point. **Gustafson's law** offers a more optimistic view for problems that grow with capacity. The lesson: identify and minimize the serial bottleneck; throwing cores at a workload with a large serial fraction or heavy lock contention yields little.
+
+**Example:** A job that's 95% parallelizable caps at ~20× speedup no matter how many cores (the 5% serial part is the ceiling). And a hot lock in the "parallel" section can serialize threads so adding cores increases contention and *reduces* throughput — the opposite of intent.
+
+**Interview angle:** "Will adding more cores/threads keep making this faster?" → no — Amdahl's law caps speedup at the serial fraction, and coordination/contention overhead can make more threads slower; find and shrink the serial bottleneck. Citing Amdahl's law and the contention-makes-it-slower point is a strong signal. Connects to lock contention (above) and scaling limits.
+
+## Distributed locks and fencing tokens
+
+**Why it matters:** Coordinating exclusive access *across machines* is far harder than an in-process mutex, and the naive approaches are subtly broken. A favorite senior distributed-systems probe.
+
+**Detail:** A **distributed lock** (via Redis, ZooKeeper, etcd) grants one node exclusive access across a cluster — but it's fraught: the lock holder can pause (GC, network delay) past the lock's expiry, the lock auto-releases, another node acquires it, and now *two* nodes act simultaneously. **Redlock** (multi-node Redis locking) is debated/criticized for exactly these timing assumptions. The robust fix is **fencing tokens**: the lock service issues a monotonically increasing token with each grant; the protected resource rejects any write carrying an older token than it's already seen — so a stalled old holder's late write is rejected even if it still "thinks" it holds the lock. Locks alone aren't safe without fencing.
+
+**Example:** Node A acquires a lock and pauses for a GC longer than the lock TTL; the lock expires, Node B acquires it (token 34) and writes. Node A resumes (still thinking it holds the lock, token 33) and tries to write — the storage rejects it because it's already seen token 34. Without fencing tokens, A's stale write would corrupt the data.
+
+**Interview angle:** "What's the danger with distributed locks, and how do you make them safe?" → a holder can stall past expiry → two holders; fencing tokens (monotonic, resource rejects stale tokens) prevent the late write from a stalled holder. Knowing Redlock's controversy and that *fencing tokens* (not the lock alone) provide safety is a high-end distributed-systems signal. Connects to consensus and idempotency.
+
+## Quorum reads/writes and coordination services
+
+**Why it matters:** How leaderless distributed databases tune the consistency/availability trade-off, and how clusters coordinate. Core mechanics behind Dynamo-style stores and systems like ZooKeeper/etcd.
+
+**Detail:** In leaderless replication (Dynamo, Cassandra) with N replicas, you choose **W** (replicas that must ack a write) and **R** (replicas read from). If **R + W > N**, read and write sets overlap, guaranteeing a read sees the latest write (strong-ish consistency); tuning them trades consistency vs availability vs latency (e.g., W=1 for fast writes but weaker consistency, or W=N for durability but low write availability). **Coordination services** (**ZooKeeper**, **etcd**, Consul) provide consensus-backed primitives — leader election, distributed locks, config, service discovery, membership — so applications don't reimplement consensus; they're the reliable "source of truth for cluster state" (etcd backs Kubernetes).
+
+**Example:** A Cassandra cluster with N=3 using R=2, W=2 (R+W=4>3) guarantees read-your-writes consistency since any read quorum overlaps any write quorum by at least one node. Kubernetes stores all cluster state in etcd, relying on its Raft-backed consensus for a consistent, fault-tolerant control plane.
+
+**Interview angle:** "How do leaderless stores get consistency, and what's R+W>N?" → quorum reads/writes; R+W>N forces read/write set overlap so reads see the latest write, with R and W tuning the consistency/availability/latency trade-off. Bonus: coordination services (ZooKeeper/etcd) for consensus-backed locks/election/membership (etcd backs k8s). Connects to consensus, CAP, and replication (Database).
+
+---
+
+**Related:** [Database & Storage](#/database-storage) · [Availability & Recovery](#/availability-recovery) · [APIs & Backend Logic](#/apis-backend) · [System Design](#/system-design)

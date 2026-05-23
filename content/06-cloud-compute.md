@@ -161,3 +161,47 @@ Where the infrastructure actually runs. Senior cloud questions are about **choos
 **Example:** Tagging every resource by service reveals one feature's analytics pipeline drives 40% of the bill via cross-region data transfer — invisible without cost attribution, fixable by colocating.
 
 **Interview angle:** "How do you keep cloud costs under control as you grow?" → tagging/attribution, budgets + anomaly alerts, architectural cost awareness (egress, AZ traffic, idle resources), and regular review. Mentioning that data transfer/egress is a sneaky cost shows real experience.
+
+## Service quotas and limits
+
+**Why it matters:** Cloud accounts have soft and hard limits on nearly everything, and hitting one mid-incident or mid-scaling-event causes outages that look mysterious. A real operational gotcha seniors plan around.
+
+**Detail:** Every cloud service has **quotas** — max instances per region, Lambda concurrent executions, API rate limits, IP/ENI counts, account-level caps. Many are soft (raisable via a support request that *takes time*) and some are hard. The trap: autoscaling tries to add capacity during a spike but hits the instance/concurrency quota and *can't*, so the outage continues despite "infinite cloud." Plan by knowing your critical limits, requesting increases *ahead* of need (not during an incident), monitoring usage against quotas, and load-testing to the real ceiling.
+
+**Example:** A traffic surge triggers autoscaling, but the account's vCPU quota in that region is maxed, so no new instances launch and the site stays down — even though "the cloud is elastic." The fix (a quota increase) takes hours of support turnaround you don't have mid-incident. Pre-raising the quota would have prevented it.
+
+**Interview angle:** "Autoscaling didn't add capacity during a spike despite available budget — why?" → hit a service quota/limit (instances, Lambda concurrency, ENIs); soft limits need *advance* increase requests. Knowing the cloud isn't actually infinite — and that you pre-raise quotas and monitor against them — is real operational seniority. Connects to capacity planning.
+
+## Cloud networking connectivity (peering, PrivateLink, Transit Gateway)
+
+**Why it matters:** Connecting VPCs, accounts, and on-prem securely is core cloud architecture, and the options have real trade-offs in routing, security, and cost.
+
+**Detail:** Options to connect networks privately (without traversing the public internet): **VPC peering** (direct 1:1 link between two VPCs — simple, but non-transitive, so N VPCs need a mesh of N² peerings), **Transit Gateway** (a hub-and-spoke router connecting many VPCs/on-prem — scales the mesh problem away), **PrivateLink / VPC endpoints** (expose a *specific service* privately without exposing whole networks — least-privilege connectivity, great for SaaS/cross-account service access), and **Direct Connect / VPN** for on-prem links. Choose by scale (peering for a few, Transit Gateway for many), and granularity (PrivateLink to share one service vs peering to join networks).
+
+**Example:** A company with 30 VPCs uses a Transit Gateway hub instead of ~435 individual peerings. To let another account consume just its payments API privately, it uses PrivateLink (exposes only that service endpoint), not full VPC peering (which would join entire networks and over-share).
+
+**Interview angle:** "How do you privately connect many VPCs / expose one service across accounts?" → Transit Gateway for many-VPC hub-and-spoke (peering doesn't scale / isn't transitive), PrivateLink for least-privilege single-service exposure, Direct Connect/VPN for on-prem. Knowing peering is non-transitive and PrivateLink is service-scoped is the depth signal. Connects to VPC/networking (Networking).
+
+## Multi-account strategy and governance
+
+**Why it matters:** Mature cloud orgs don't run everything in one account — they use many accounts for isolation, blast-radius control, and billing. A senior/architect-level concern.
+
+**Detail:** Using **separate accounts** per environment (prod/staging/dev) and per team/workload provides hard **isolation** (a blast radius / security boundary — a compromise or runaway cost in one account doesn't touch others), clean **billing attribution**, and independent quotas. An **organization** with a **landing zone** (AWS Organizations + Control Tower, GCP folders) centralizes governance: guardrails via **Service Control Policies** (org-wide deny rules nothing can override), centralized logging/audit, consolidated billing, and standardized account provisioning. This is the cloud-scale application of least privilege and blast-radius isolation.
+
+**Example:** Prod and dev are separate accounts, so a developer's mistake (or a leaked dev credential) can't touch production resources — a hard boundary, not just IAM policy. An org-level SCP denies disabling CloudTrail in *any* account, a guardrail no individual account admin can override.
+
+**Interview angle:** "Would you run prod and dev in the same cloud account?" → no; separate accounts give hard isolation (blast radius, security, billing), governed by an org with landing zone + SCPs for guardrails. Recognizing accounts as a *security/blast-radius boundary* (stronger than IAM within one account) is the senior signal. Connects to least privilege and cell-based isolation.
+
+## Object storage consistency and durability
+
+**Why it matters:** Object storage (S3) has a specific durability and consistency model that affects correctness; assuming filesystem semantics causes bugs. Seniors know the guarantees.
+
+**Detail:** Object stores like S3 offer extreme **durability** (11 nines — via replication across devices/AZs) and high availability, but they're **not a filesystem**: objects are immutable (you replace, not edit-in-place), there's no atomic rename/move (it's copy+delete), and listings can lag. **Consistency**: S3 now provides **strong read-after-write consistency** for new objects and overwrites (it was eventually consistent before Dec 2020 — older designs added workarounds for that). There's no locking/transactions across objects, so coordinating concurrent writers needs external mechanisms (conditional writes, versioning, a separate lock). Use object storage for blobs/backups/static assets — not as a transactional database or a POSIX filesystem.
+
+**Example:** Two processes "appending" to the same S3 object actually each overwrite it (no append, no locking) → one clobbers the other. The correct pattern is separate objects + a manifest, or versioning, not treating S3 like a mutable file. Relying on a `list` immediately after upload could historically miss the object (eventual listing).
+
+**Interview angle:** "Can you treat S3 like a filesystem / database?" → no: immutable objects (no in-place edit, no atomic rename), no cross-object transactions/locking, listings can lag; but 11-nines durability and now strong read-after-write for objects. Knowing the no-atomic-rename and no-locking limits (and the 2020 consistency change) is real S3 experience. Connects to object storage (Database) and large media (System Design).
+
+---
+
+**Related:** [Hosting & Deployment](#/hosting-deployment) · [Load Balancing & Scaling](#/load-balancing-scaling) · [Availability & Recovery](#/availability-recovery) · [Networking](#/networking)

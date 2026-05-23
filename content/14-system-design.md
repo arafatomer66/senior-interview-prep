@@ -121,3 +121,87 @@ The defining senior interview round. It's open-ended on purpose: there's no sing
 **Example:** "Fan-out-on-write gives fast reads but expensive writes and is terrible for celebrity accounts with 50M followers — so I'd use a hybrid: fan-out-on-write for normal users, fan-out-on-read for celebrities." That trade-off reasoning matters more than the specific choice.
 
 **Interview angle:** The throughline of the whole category: *narrate trade-offs and justify decisions with the requirements.* Interviewers probe "why not X?" — a confident, reasoned comparison (not defensiveness or "X is just bad") is what earns the senior signal. State assumptions, own the downsides, and tie every choice back to the NFRs.
+
+## Unique ID generation at scale
+
+**Why it matters:** A deceptively deep design sub-problem: how do distributed nodes generate unique IDs without coordinating on every insert? Comes up in nearly every "design X" question.
+
+**Detail:** Options with trade-offs: **auto-increment** (simple, but a single-DB bottleneck and reveals counts/order — bad across shards), **UUIDv4** (random, no coordination, but 128-bit, not sortable, poor index locality), **UUIDv7 / ULID** (time-ordered → good index locality + sortable, no coordination — modern default), **Snowflake** (64-bit: timestamp + machine ID + sequence → sortable, compact, distributed, but needs machine-ID assignment and clock care), and **ticket/range servers** (a service hands out ID ranges to nodes in batches). The tension is coordination vs sortability vs size vs leaking information.
+
+**Example:** Twitter's Snowflake generates time-sortable 64-bit IDs across many nodes with no per-insert coordination (timestamp bits give ordering, machine bits + sequence give uniqueness). For a URL shortener, a base-62 encoding of a Snowflake/range-allocated counter yields short, unique, non-coordinated codes.
+
+**Interview angle:** "How do you generate unique IDs across many servers without a central bottleneck?" → UUIDv7/ULID or Snowflake (time-ordered, distributed, no per-insert coordination), explaining why plain auto-increment doesn't shard and why UUIDv4 hurts index locality. A frequent deep-dive in URL shortener / tweet ID / order ID designs.
+
+## Designing search (inverted index)
+
+**Why it matters:** "Add search" appears in many designs, and answering "just use `LIKE %query%`" reveals inexperience. Seniors reach for the right tool and know why.
+
+**Detail:** Full-text search at scale uses an **inverted index** — a map from each term to the list of documents containing it (the structure behind Elasticsearch/Lucene/OpenSearch). At query time you intersect/rank posting lists (TF-IDF/BM25 relevance), enabling fast multi-term, fuzzy, and faceted search that a SQL `LIKE` (which does a full scan and can't rank) cannot. Architecturally: ingest data into the search engine via a pipeline/CDC from the source of truth, keep it as a **derived read store** (eventually consistent), and scale it by sharding the index. Don't make the search engine your primary store.
+
+**Example:** A product search indexes catalog items in Elasticsearch (synced from Postgres via CDC); queries hit the inverted index for ranked, typo-tolerant, faceted results in milliseconds — versus `WHERE name LIKE '%...%'` which scans every row and can't rank or handle typos.
+
+**Interview angle:** "How would you implement search?" → a dedicated search engine (Elasticsearch) backed by an inverted index, fed as a derived store from the source of truth (eventual consistency), not SQL `LIKE`. Knowing it's a separate, eventually-consistent read model (polyglot persistence) and that the inverted index is the core structure is the senior depth.
+
+## Hotspots and the celebrity problem
+
+**Why it matters:** Uneven access patterns break otherwise-sound sharded/partitioned designs. Recognizing and mitigating hotspots is a recurring senior deep-dive.
+
+**Detail:** Even with good sharding, a few keys can attract disproportionate traffic — a **hot partition**. The canonical case is the **celebrity problem**: a user with 100M followers makes fan-out-on-write infeasible (one post → 100M timeline writes) and concentrates load. Mitigations: **hybrid fan-out** (precompute for normal users, fan-out-on-read for celebrities), **caching** the hot key aggressively, **replicating** the hot partition for reads, **splitting** the hot key (sub-counters / sharded keys), or adding a key suffix to spread writes. The first step is always to *detect* skew rather than assume uniform distribution.
+
+**Example:** A social feed precomputes timelines on write for normal users (fast reads) but, for a celebrity, doesn't fan out to 100M followers — instead followers pull the celebrity's posts on read and merge them in. The hot "celebrity posts" key is also heavily cached/replicated.
+
+**Interview angle:** "Your fan-out-on-write design — what about a user with 50M followers?" → the celebrity/hotspot problem; switch to a hybrid (fan-out-on-read for celebrities) plus caching/replication/key-splitting for the hot partition. Proactively raising the hotspot issue (rather than assuming uniform load) is a strong senior signal. Connects to hot keys (Scaling, Rate Limiting) and sharding (Database).
+
+## Push vs pull and fan-out
+
+**Why it matters:** The core architectural decision for feeds, notifications, and timelines. The push/pull trade-off (and the hybrid) is a classic senior deep-dive.
+
+**Detail:** **Fan-out-on-write (push)** — when an event occurs, precompute and push it into each recipient's materialized view (timeline/inbox). Reads are fast (just read your view), but writes are expensive and amplified (one post → N writes), terrible for high-fan-out (celebrities). **Fan-out-on-read (pull)** — store events once; assemble each user's view at read time by querying the sources they follow. Cheap writes, but reads are expensive (query + merge many sources) and slow for users following many. The production answer is usually a **hybrid**: push for most, pull for high-fan-out sources, merged at read time.
+
+**Example:** Instagram-style feed: push new posts into followers' precomputed feeds for normal accounts (fast feed loads), but for celebrities, followers pull-and-merge the celebrity's recent posts at read time — balancing write amplification against read cost.
+
+**Interview angle:** "Design a news feed — push or pull?" → explain both, their write/read cost asymmetry, and converge on a hybrid (push for normal, pull for celebrities). This is the textbook senior feed-design answer; also applies to notifications and activity streams. Connects to read- vs write-heavy and the celebrity problem.
+
+## Geospatial design (geohash, quadtree)
+
+**Why it matters:** "Find nearby X" (ride-hailing, delivery, store locator, dating) needs spatial indexing — naive distance-to-every-point is O(n) and won't scale. A common specialized deep-dive.
+
+**Detail:** Computing distance to every point is infeasible at scale, so spatial data uses indexes that group nearby points: **geohash** (encode lat/lng into a string where shared prefixes mean spatial proximity — easy to shard/query by prefix, with edge cases at boundaries), **quadtree** (recursively subdivide space into quadrants, denser where there are more points), or DB-native types (**PostGIS**, Redis `GEO` commands, S2 cells). Queries become "find points sharing this geohash prefix / in these adjacent cells," reducing the search to a small candidate set you then refine by exact distance.
+
+**Example:** A ride-hailing app stores drivers' positions keyed by geohash; "find drivers near me" queries the rider's geohash cell plus its 8 neighbors (handling boundary cases), yielding a handful of candidates instead of scanning every driver — then sorts those by exact distance.
+
+**Interview angle:** "Design 'find nearby drivers'." → spatial index (geohash / quadtree / S2 / PostGIS) to narrow to a candidate set by proximity, then exact-distance refine — never distance-to-all. Knowing geohash prefix-proximity (and its boundary edge case → also check neighbor cells) is the senior signal.
+
+## Probabilistic data structures
+
+**Why it matters:** At massive scale, exact answers cost too much memory; approximate structures trade a bounded error for huge space savings. Knowing them signals scale experience.
+
+**Detail:** **Bloom filter** — space-efficient set membership with no false negatives but possible false positives ("definitely not present" or "maybe present"); used to skip expensive lookups (cache penetration, "have we seen this URL/key?", LSM-tree read optimization). **HyperLogLog** — estimate cardinality (count of distinct elements) in kilobytes regardless of set size (unique visitors). **Count-Min Sketch** — approximate frequency counts (heavy hitters / trending). Each accepts a tunable error for orders-of-magnitude less memory than exact tracking.
+
+**Example:** To avoid hitting the DB for URLs that don't exist, a Bloom filter of all valid keys answers "definitely not present" instantly (preventing cache penetration). To count unique daily visitors across billions of events, HyperLogLog estimates the count in ~12KB instead of storing every visitor ID.
+
+**Interview angle:** "How do you check membership / count uniques over billions of items without huge memory?" → Bloom filter (membership, no false negatives) / HyperLogLog (cardinality) / Count-Min Sketch (frequency), trading bounded approximation for tiny memory. Naming the "no false negatives, possible false positives" property of Bloom filters is the depth signal. Connects to cache penetration (Caching).
+
+## Designing with cost as a constraint
+
+**Why it matters:** A design that's technically elegant but financially ruinous is a bad design. Seniors treat cost as a first-class requirement, which juniors ignore entirely.
+
+**Detail:** Factor cost into architecture, not just performance: storage tiering (hot vs cold/archive), **data egress** (cross-region/internet transfer is a sneaky major cost), compute model (serverless scale-to-zero for spiky vs reserved for steady), retention policies (don't store everything forever), and read/write amplification (fan-out-on-write multiplies storage). Estimate the monthly cost of the design at the target scale and call out the dominant cost driver. Often the cheapest-to-build option is the most expensive to run, and vice versa.
+
+**Example:** A design logging every event at full fidelity forever, replicated cross-region, is correct but could cost more than the product earns. Sampling, tiering old data to cold storage, setting retention, and colocating to avoid egress cut the bill by an order of magnitude — a design decision, not an afterthought.
+
+**Interview angle:** "What's the rough monthly cost of your design, and what dominates it?" → identify the cost drivers (storage volume + tier, egress, compute model, retention, write amplification) and design to control them. Proactively mentioning cost (especially data egress and retention) when it's not asked signals real production seniority. Connects to FinOps and cost models (Cloud).
+
+## Handling large media and uploads
+
+**Why it matters:** Designs involving images/video/files (which is most consumer products) need a specific pattern; routing big uploads through your app servers is a common mistake.
+
+**Detail:** Don't proxy large uploads/downloads through your app servers (it ties up memory/connections and doesn't scale). Instead: clients upload **directly to object storage** (S3) via **presigned URLs** (the app authorizes and issues a short-lived URL; the bytes never touch the app), store only metadata + the object key in the DB, serve downloads via the **CDN** (or presigned URLs for private content), and process asynchronously (a queue triggers transcoding/thumbnailing workers on upload-complete events). For huge or flaky-network uploads, use **chunked/multipart, resumable** uploads. This keeps the app stateless and the data path off the critical compute.
+
+**Example:** A video app: the client requests a presigned S3 URL, uploads the file directly to S3 (multipart + resumable), an S3 event enqueues a transcoding job, workers produce multiple resolutions back into S3, and playback is served from the CDN — the app servers only ever handled metadata and authorization, never the video bytes.
+
+**Interview angle:** "Design photo/video upload and delivery." → direct-to-object-storage via presigned URLs (bytes bypass app servers), metadata in the DB, async processing pipeline via events/queue, CDN delivery, resumable multipart for large files. Knowing *not* to route media through app servers — and the presigned-URL pattern — is the senior signal. Connects to object storage (Cloud, Database) and async processing.
+
+---
+
+**Related:** [System Design Playbook](#/system-design-playbook) · [Database & Storage](#/database-storage) · [Caching & CDN](#/caching-cdn) · [Load Balancing & Scaling](#/load-balancing-scaling) · [Concurrency & Distributed Systems](#/concurrency-distributed)

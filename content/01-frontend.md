@@ -201,3 +201,7 @@ The layer the user actually touches. At senior level, "frontend" stops being abo
 **Example:** `100vh` on iOS Safari includes the address bar, breaking full-height layouts; `100dvh` (dynamic viewport) fixes it.
 
 **Interview angle:** "It works in Chrome but not Safari — how do you approach it?" → reproduce on the real engine, check caniuse/feature support, isolate, and prefer standards + graceful degradation over UA sniffing.
+
+---
+
+**Related:** [APIs & Backend Logic](#/apis-backend) · [Caching & CDN](#/caching-cdn) · [Networking](#/networking) · [Security & RLS](#/security-rls)

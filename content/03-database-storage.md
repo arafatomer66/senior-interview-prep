@@ -191,3 +191,17 @@ Where the truth lives. Senior database questions are about **correctness under c
 **Example:** Renaming `name` → `full_name`: add `full_name`, backfill in batches, write both, migrate reads, then drop `name` — across several deploys, never breaking the running app.
 
 **Interview angle:** "How do you rename a column on a 500M-row table with zero downtime?" → expand/contract, batched backfill, `CREATE INDEX CONCURRENTLY`, no blocking DDL. This is a strong senior discriminator — juniors propose a single `ALTER`.
+
+## Foreign keys and referential integrity
+
+**Why it matters:** Whether the database enforces relationships (vs trusting the app) is a real design decision with correctness and performance implications — and a frequent "why is my data inconsistent?" root cause.
+
+**Detail:** A **foreign key** constrains a column to reference a valid row in another table, and the DB enforces **referential integrity** — you can't insert an orphan, and `ON DELETE`/`ON UPDATE` actions (CASCADE, SET NULL, RESTRICT) define what happens to children when a parent changes. Pros: the DB guarantees consistency regardless of app bugs. Cons: enforcement adds write overhead and locking, and FKs complicate sharding (cross-shard references can't be enforced) — so some high-scale systems drop DB-level FKs and enforce integrity in the app, accepting the risk. It's a trade-off, not a default.
+
+**Example:** A `FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE` guarantees no order ever references a missing user, and deleting a user removes their orders atomically. In a sharded system where orders and users live on different shards, that FK can't be enforced by the DB and integrity moves to the application.
+
+**Interview angle:** "Do you use database foreign keys, and when wouldn't you?" → they enforce integrity in the DB (safer than trusting app code) but add write/lock overhead and break across shards — high-scale sharded systems often enforce integrity in the app instead. Knowing CASCADE/RESTRICT semantics and the sharding conflict is the senior nuance. Connects to sharding.
+
+---
+
+**Related:** [Caching & CDN](#/caching-cdn) · [Load Balancing & Scaling](#/load-balancing-scaling) · [Concurrency & Distributed Systems](#/concurrency-distributed) · [Availability & Recovery](#/availability-recovery) · [System Design](#/system-design)

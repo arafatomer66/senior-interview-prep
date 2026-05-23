@@ -131,3 +131,77 @@ Observability: the ability to understand what your system is doing in production
 **Example:** An incident is mitigated by rolling back the suspect deploy (fast); the post-mortem later finds the root cause was a missing migration guard and produces action items (add a CI check, improve the alert) — and names no scapegoat.
 
 **Interview angle:** "Walk me through how you'd handle a production incident." → detect (alert) → mitigate first (rollback/feature-flag/shed load) → diagnose via observability → root-cause fix → blameless post-mortem with action items. Emphasizing "mitigate before fully diagnosing" and "blameless" reflects real on-call maturity.
+
+## Observability vs monitoring
+
+**Why it matters:** A conceptual distinction interviewers use to separate people who bolt on dashboards from those who design systems they can actually debug. The buzzword "observability" has real meaning.
+
+**Detail:** **Monitoring** watches for *known* failure modes — predefined dashboards and alerts on metrics you knew to track ("known unknowns"). **Observability** is the property of being able to ask *new* questions about your system's behavior after the fact, without shipping new code — to debug "unknown unknowns" you didn't anticipate. It comes from rich, high-cardinality, high-dimensional telemetry (wide structured events you can slice arbitrarily) rather than just pre-aggregated metrics. Monitoring tells you *that* something's wrong; observability lets you explore *why*, including for novel failures.
+
+**Example:** Monitoring alerts "error rate up." Observability lets you then ask "which customers, on which app version, in which region, calling which endpoint, with which feature flag?" — slicing rich event data to find the answer, even though no one pre-built that dashboard.
+
+**Interview angle:** "What's the difference between monitoring and observability?" → monitoring = predefined known-unknowns (dashboards/alerts); observability = ability to investigate unknown-unknowns from rich high-cardinality telemetry without new instrumentation. Tying it to high-cardinality wide events (and contrasting with low-cardinality metrics) is the senior signal.
+
+## The four golden signals
+
+**Why it matters:** Google SRE's canonical "what to monitor for a user-facing system" — a widely-referenced framework alongside RED/USE that interviewers expect you to know.
+
+**Detail:** The **four golden signals**: **Latency** (how long requests take — split successful vs failed, use percentiles), **Traffic** (demand — requests/sec), **Errors** (rate of failed requests), and **Saturation** (how "full" the system is — the most constrained resource's utilization, the leading indicator of impending trouble). If you can only measure four things, measure these. Saturation is the subtle one — it predicts problems *before* latency/errors degrade.
+
+**Example:** A service dashboard shows latency (p50/p95/p99), traffic (RPS), error rate, and saturation (e.g., thread-pool or connection-pool utilization). Saturation creeping toward 100% warns of trouble before users feel the latency spike.
+
+**Interview angle:** "What four things would you monitor on any service?" → latency, traffic, errors, saturation (the golden signals). Knowing saturation is the *leading* indicator (RED covers the first three; saturation is the early warning) shows you understand why all four matter. Compare/contrast with RED and USE.
+
+## Sampling strategies (head vs tail)
+
+**Why it matters:** Storing 100% of traces/logs at scale is prohibitively expensive, but naive sampling drops exactly the rare errors you need. The sampling strategy is a real cost/visibility trade-off.
+
+**Detail:** **Head-based sampling** decides at the *start* of a request whether to keep its trace (e.g., keep 1%) — cheap and simple, but it randomly discards rare slow/error traces (the interesting ones). **Tail-based sampling** buffers traces and decides at the *end*, after seeing the outcome — so you can keep 100% of errors and slow requests and sample the boring fast successes. Tail sampling needs more infrastructure (buffer all spans until the trace completes) but gives far better signal per dollar. Logs use similar dynamic/priority sampling (keep all errors, sample info).
+
+**Example:** With 1% head sampling, a rare 1-in-10,000 error trace is almost never captured. Tail-based sampling keeps every error and slow trace plus 1% of normal traffic — the same storage budget, but it retains the diagnostically valuable traces.
+
+**Interview angle:** "You can't store every trace — how do you sample without losing the errors?" → tail-based sampling (decide after outcome; keep all errors/slow, sample the rest) over head-based (random, drops rare events). Knowing tail sampling needs span buffering is the depth signal. Connects to cardinality/cost.
+
+## OpenTelemetry and instrumentation standardization
+
+**Why it matters:** Vendor-specific instrumentation locks you in and fragments telemetry. OpenTelemetry is the industry-standard answer, and seniors should know it exists and why it matters.
+
+**Detail:** **OpenTelemetry (OTel)** is a vendor-neutral standard (and SDK set) for generating and exporting traces, metrics, and logs — instrument once with OTel APIs and export to *any* backend (Jaeger, Prometheus, Datadog, etc.), swappable via config. It standardizes context propagation (W3C `traceparent`), semantic conventions (consistent attribute names), and the collector (a pipeline for receiving, processing, sampling, and routing telemetry). It decouples instrumentation from your observability vendor, avoiding lock-in.
+
+**Example:** A polyglot system instruments every service with OpenTelemetry; the OTel Collector applies tail sampling and ships data to whichever backend the team chooses — switching from one vendor to another is a config change, not a re-instrumentation project.
+
+**Interview angle:** "How do you instrument services without locking into one observability vendor?" → OpenTelemetry (vendor-neutral instrumentation + collector, export anywhere). Bonus: the collector for centralized sampling/processing, and W3C trace context for cross-service propagation. Connects to correlation IDs and vendor lock-in (Cloud).
+
+## Log levels and logging discipline
+
+**Why it matters:** Undisciplined logging is either useless (everything at INFO) or ruinously expensive and noisy. What and how to log at each level is a practical senior skill.
+
+**Detail:** Use levels deliberately: **ERROR** (something failed, needs attention), **WARN** (recoverable/abnormal but handled), **INFO** (significant business events — sparingly), **DEBUG** (detailed diagnostics, off in prod by default, runtime-togglable). Log enough context to act (IDs, trace ID) but **never log secrets, tokens, passwords, or PII** (creates a compliance breach in your logs). Avoid logging in hot loops (cost + noise) and avoid logging-and-rethrowing the same exception at every layer (duplicate noise). Make levels runtime-adjustable to debug prod without redeploying.
+
+**Example:** A failed payment logs ERROR with the order ID and trace ID (actionable, correlatable) but *not* the card number. DEBUG logging of request bodies is off in prod but can be flipped on for one service to investigate, then off again — without a deploy.
+
+**Interview angle:** "What do you log at each level, and what do you never log?" → ERROR/WARN/INFO/DEBUG with clear criteria; never secrets/PII (a logging-as-data-leak risk, an OWASP concern); runtime-adjustable levels. The "don't log PII/secrets" point bridges into Security.
+
+## Time-series data: retention, downsampling, and aggregating percentiles
+
+**Why it matters:** Metrics storage has its own scaling math, and a classic statistical trap (you can't average percentiles) catches many engineers. Real depth in observability.
+
+**Detail:** Metrics are stored in **time-series databases** (Prometheus, etc.) that scale via **retention policies** (raw high-resolution data for days, then **downsampled**/rolled-up to coarser granularity for long-term trends) to bound storage. The statistical trap: **you cannot average percentiles** — averaging the p99 of ten servers does *not* give the true fleet p99 (percentiles aren't additive). To aggregate correctly you need the underlying distribution (histograms, e.g., Prometheus histogram buckets / HDR histograms), then compute the percentile over the combined buckets.
+
+**Example:** Server A's p99 = 100ms, Server B's p99 = 900ms. Averaging gives 500ms — but the true combined p99 could be anything depending on traffic split and distribution shape. Computing it from merged histogram buckets gives the correct fleet-wide p99.
+
+**Interview angle:** "Can you average the p99 across your servers to get the overall p99?" → no — percentiles aren't averageable; aggregate from histograms/buckets instead. This is a sharp gotcha that signals real understanding of metrics. Bonus: retention + downsampling for long-term storage cost.
+
+## On-call, alert routing, and runbooks
+
+**Why it matters:** Detection is worthless if the right person isn't reached with the context to act. The operational side of observability — a senior leadership responsibility.
+
+**Detail:** Effective incident response needs: **alert routing** (the right team/owner is paged, based on service ownership, not a single firehose), **escalation policies** (if unacked in N minutes, escalate to secondary/manager), **on-call rotations** (sustainable schedules, not one hero), and **runbooks** (per-alert documented diagnosis/mitigation steps so the responder isn't starting from zero at 3am). Pair with severity levels (SEV1–4) that set response expectations, and track alert quality (page volume, false-positive rate, MTTR) to keep the system healthy. Every actionable alert should link to its runbook.
+
+**Example:** A "checkout error rate high" alert pages the payments on-call with a linked runbook (check recent deploys → roll back → verify the provider's status page → escalate to SEV1 if not resolved in 15 min); if unacknowledged in 5 minutes, it escalates to the secondary.
+
+**Interview angle:** "An alert fires at 3am — what makes the response effective?" → routed to the owning on-call, with escalation, a linked runbook, and a severity level setting expectations. Mentioning tracking MTTR and page volume (to combat alert fatigue and burnout) shows operational maturity. Connects to alerting and post-mortems.
+
+---
+
+**Related:** [Availability & Recovery](#/availability-recovery) · [APIs & Backend Logic](#/apis-backend) · [System Design](#/system-design)

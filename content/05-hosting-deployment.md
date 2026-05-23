@@ -171,3 +171,37 @@ How code gets from a commit to running in production safely. Senior interviews f
 **Example:** A release passes CI in dev, deploys to a prod-mirroring staging where E2E and load tests run, then promotes the identical image to prod via canary. Staging uses the same Terraform modules as prod.
 
 **Interview angle:** "Walk me through how a change reaches production." They want a coherent promotion pipeline with parity, automated gates, single-artifact promotion, and a safe prod rollout — tying CI/CD, IaC, and deployment strategy together.
+
+## Service mesh and the sidecar pattern
+
+**Why it matters:** As microservices proliferate, cross-cutting concerns (mTLS, retries, observability, traffic routing) are best handled by infrastructure, not duplicated in every service. The service mesh is the standard answer seniors should know.
+
+**Detail:** A **service mesh** (Istio, Linkerd) deploys a **sidecar** proxy (e.g., Envoy) alongside each service instance; all traffic flows through the sidecar, which transparently handles **mTLS** (zero-trust service identity), **retries/timeouts/circuit breaking**, **load balancing**, **traffic shifting** (canary/blue-green at the mesh layer), and **telemetry** (metrics/traces) — without changing application code. A **control plane** configures all the sidecars centrally. Trade-off: significant operational complexity and a per-request latency/resource cost from the proxy hop, so it's overkill for small systems.
+
+**Example:** With a mesh, shifting 5% of traffic to a canary, enforcing mTLS between services, and getting consistent retry/timeout behavior + golden-signal metrics for every service requires zero app code — it's all sidecar config from the control plane. Without it, each service would reimplement those concerns.
+
+**Interview angle:** "How do you handle mTLS, retries, and traffic shifting across 50 services without changing every codebase?" → service mesh + sidecar proxies (handle cross-cutting concerns in infra), with a control plane. Know the cost (complexity + latency hop) and that it's overkill for small systems. Connects to mTLS/zero-trust (Auth), circuit breakers (Availability), and canary deploys.
+
+## Configuration drift and detection
+
+**Why it matters:** Environments silently diverge from their intended state over time, causing "works in staging, breaks in prod" mysteries. Detecting and preventing drift is core to reliable operations.
+
+**Detail:** **Configuration drift** is when running infrastructure diverges from its declared/source-of-truth state — via manual hotfixes, out-of-band changes, or untracked tweaks. It causes irreproducible environments and surprise failures. Defenses: **immutable infrastructure** (replace, never mutate, so drift can't accumulate), **IaC with drift detection** (`terraform plan` shows real-vs-declared diffs), **GitOps** controllers that continuously reconcile reality to the git-declared state (auto-correcting manual changes), and disabling manual prod access. The principle: the declared state is the truth, and any deviation is detected and corrected, not left to fester.
+
+**Example:** An engineer SSHes in to bump a config value to fix an incident; weeks later that undocumented change causes a different failure that no one can explain because it's not in any repo. With GitOps, the controller would have reverted the manual change back to the declared state (forcing the fix into git), and with immutable infra there'd be no box to SSH into.
+
+**Interview angle:** "Why does 'works in staging, fails in prod' happen, and how do you prevent it?" → configuration drift; prevent with immutable infra, IaC + drift detection (terraform plan), and GitOps reconciliation. Connects to immutable infrastructure, IaC, and GitOps (CI/CD).
+
+## Deploying stateful services
+
+**Why it matters:** Stateless deploys are easy; deploying databases and other stateful systems safely is genuinely hard and a frequent source of outages. Seniors know why and how it differs.
+
+**Detail:** Stateful services (databases, stateful caches, brokers) can't be casually replaced like stateless instances — they hold data with identity, persistent storage, and often quorum/leadership. Deploying them needs: **ordered, careful rollouts** (don't replace all replicas at once — lose quorum/data), **persistent storage** that survives instance replacement (attached volumes, not ephemeral disk), **leader/quorum awareness** (drain/step-down a leader before replacing it), and **backward-compatible data/schema changes** (expand/contract). In Kubernetes, **StatefulSets** (stable identities, ordered rollout, persistent volume claims) exist precisely for this, versus Deployments for stateless pods. Generally, prefer **managed** stateful services (RDS, managed Kafka) so the provider handles the hard parts.
+
+**Example:** Upgrading a 3-node database cluster, you roll one node at a time, waiting for it to rejoin and resync before the next (preserving quorum) — replacing all three at once would lose data and quorum. A StatefulSet gives each node a stable identity and persistent volume so a replaced pod reattaches its data; a plain Deployment would orphan the data.
+
+**Interview angle:** "Why is deploying a database harder than a stateless service, and how do you do it?" → state has identity + persistent storage + quorum/leadership, so you need ordered rollouts, persistent volumes, leader-aware draining, and backward-compatible schema (or just use a managed service). Knowing StatefulSets vs Deployments and the quorum-preservation point is the senior signal. Connects to zero-downtime migrations (Database) and quorum (Availability).
+
+---
+
+**Related:** [CI/CD & Version Control](#/cicd-version-control) · [Cloud & Compute](#/cloud-compute) · [Load Balancing & Scaling](#/load-balancing-scaling) · [Availability & Recovery](#/availability-recovery)

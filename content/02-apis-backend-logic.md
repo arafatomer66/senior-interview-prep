@@ -201,3 +201,7 @@ Where business rules live and where contracts between systems are defined. Senio
 **Example:** A product page's core (price, description) comes from a critical service; reviews and recommendations are optional. If the recommendation service is down, the page still renders without it.
 
 **Interview angle:** "The recommendations service is down — should the product page error out?" → no; degrade gracefully, render core data, drop the optional section. Shows you think about user impact and dependency criticality, not just happy paths.
+
+---
+
+**Related:** [Database & Storage](#/database-storage) · [Caching & CDN](#/caching-cdn) · [Rate Limiting](#/rate-limiting) · [Concurrency & Distributed Systems](#/concurrency-distributed) · [System Design](#/system-design)

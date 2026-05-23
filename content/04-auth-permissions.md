@@ -191,3 +191,17 @@ Who you are and what you're allowed to do. This layer is unforgiving — a singl
 **Example:** After 5 failed logins for an account, require a CAPTCHA and add delay; detect a single IP trying thousands of accounts and block it — defeating credential stuffing.
 
 **Interview angle:** "How do you protect a login endpoint from brute force and credential stuffing?" → per-account + per-IP rate limits, lockout/backoff, CAPTCHA, breached-password checks, MFA. Connects to the Rate Limiting and Security categories.
+
+## JWT validation pitfalls
+
+**Why it matters:** JWTs are easy to issue but easy to validate *wrong*, and the classic mistakes are real, exploited vulnerabilities. Seniors must know how verification fails.
+
+**Detail:** Common JWT pitfalls: the **`alg: none`** attack (a token claims no signature; a naive verifier accepts it unsigned), **algorithm confusion** (a token signed with HMAC using the server's *public* RSA key as the secret, if the verifier picks the algorithm from the token's header), not verifying **`exp`/`nbf`** (expired tokens accepted), ignoring **`aud`/`iss`** (a token minted for another service accepted), trusting unverified claims for authorization, and putting sensitive data in the (merely base64-encoded, not encrypted) payload. The fixes: pin the expected algorithm server-side (don't trust the header's `alg`), always verify signature + expiry + issuer + audience, and never treat the payload as confidential.
+
+**Example:** A library that reads the `alg` from the token header and a verifier that accepts `alg: none` lets an attacker forge any identity by submitting an unsigned token with `{"sub":"admin"}`. Pinning `alg: RS256` server-side and rejecting anything else closes it.
+
+**Interview angle:** "What goes wrong when validating JWTs?" → `alg:none`, algorithm confusion (HMAC-with-RSA-public-key), skipping exp/iss/aud checks, and treating the payload as secret. Pin the algorithm server-side and verify all standard claims. Knowing the `alg:none` and algorithm-confusion attacks specifically is a strong security-aware signal. Connects to sessions-vs-JWT and Security.
+
+---
+
+**Related:** [Security & RLS](#/security-rls) · [APIs & Backend Logic](#/apis-backend) · [Networking](#/networking)

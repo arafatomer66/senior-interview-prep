@@ -121,3 +121,87 @@ The coding-round foundation. Even senior interviews include DSA — not to test 
 **Example:** "Longest substring without repeating characters" → sliding window with a hashmap of last-seen positions: expand the window, shrink when a repeat appears — O(n) instead of checking all O(n²) substrings.
 
 **Interview angle:** The meta-skill of this whole category: map the problem to a known pattern. Cues — "sorted array + find pair" → two pointers; "contiguous subarray/substring" → sliding window; "sorted/monotonic / minimize-the-maximum" → binary search (possibly on the answer); "find the duplicate / cycle" → fast-slow pointers. Verbalizing the pattern you recognize, then complexity, then coding cleanly is the senior approach — and matters more than memorizing individual problems.
+
+## Space complexity and in-place algorithms
+
+**Why it matters:** Interviewers grade *both* time and space, and "can you do it in O(1) extra space?" is a frequent follow-up. Ignoring memory is a common candidate blind spot.
+
+**Detail:** **Space complexity** measures extra memory used as input grows — counting auxiliary structures and, importantly, the **recursion call stack** (a recursive traversal is O(h) space for stack depth, not O(1)). **In-place** algorithms use O(1) extra space by mutating the input (e.g., reversing an array, in-place quicksort partition, two-pointer rearrangement). The classic trade-off: a hashmap turns O(n²) time into O(n) time *at the cost of* O(n) space — sometimes the interviewer then asks for the O(1)-space version. Always state space alongside time and know whether your recursion adds stack space.
+
+**Example:** Reversing an array in place with two pointers is O(1) space; building a reversed copy is O(n). Recursive DFS is O(h) space (call stack) — converting to iterative with an explicit stack is still O(h), but tail-recursion or Morris traversal can achieve O(1).
+
+**Interview angle:** "Can you reduce the space?" → know in-place techniques (two pointers, input mutation) and that recursion costs stack space (O(h)). State time *and* space for every solution, and recognize the time-vs-space trade-off (hashmap speeds time but costs space). Forgetting the call stack in space analysis is a common miss.
+
+## Tries (prefix trees)
+
+**Why it matters:** The specialized structure for string/prefix problems (autocomplete, dictionaries, IP routing). Recognizing when a trie beats a hashmap is a senior signal.
+
+**Detail:** A **trie** stores strings as a tree of characters, where each path from the root spells a prefix and shared prefixes share nodes. Lookup/insert is **O(L)** (length of the string), independent of the number of stored words — and crucially it supports **prefix queries** (all words starting with "pre") and ordered traversal, which a hashmap cannot do efficiently. Cost: memory overhead (many nodes/pointers; mitigated by compressed/radix tries). Used for autocomplete, spell-check, IP longest-prefix routing, and word-search problems.
+
+**Example:** Autocomplete: a trie of the dictionary returns all completions of "pyth" by walking to the "pyth" node and collecting its subtree — O(prefix length + results), versus scanning every word with a hashmap (which has no notion of prefixes).
+
+**Interview angle:** "How would you build autocomplete / find all words with a prefix?" → trie (O(L) operations, native prefix queries) over a hashmap (no prefix support). Know the memory trade-off and radix/compressed tries. Common problems: implement a trie, word search II, replace-words. Recognizing "prefix" → trie is the cue.
+
+## Greedy algorithms
+
+**Why it matters:** A core paradigm that's elegant when it works and wrong when it doesn't — and knowing *which* is the skill. Often contrasted with DP.
+
+**Detail:** A **greedy algorithm** makes the locally-optimal choice at each step, hoping for a global optimum. It's fast and simple but only correct when the problem has the **greedy-choice property** and **optimal substructure** — otherwise it produces a suboptimal answer. Classic *correct* greedy: interval scheduling (pick earliest finish time), Huffman coding, Dijkstra, minimum spanning tree (Kruskal/Prim). Classic *failure*: 0/1 knapsack (greedy by value/weight ratio is wrong — needs DP); coin change with arbitrary denominations (greedy fails; DP is correct). The senior move is to *prove or sanity-check* that greedy is valid, not assume it.
+
+**Example:** Activity selection (max non-overlapping meetings) is correctly solved greedily by always picking the meeting that finishes earliest. But making change for 30¢ with coins {25, 10, 1}: greedy gives 25+1+1+1+1+1 (6 coins); optimal is 10+10+10 (3 coins) — greedy fails, DP wins.
+
+**Interview angle:** "Would a greedy approach work here?" → only if the greedy-choice property holds; otherwise it's subtly wrong and you need DP. Naming a case where greedy *fails* (coin change, 0/1 knapsack) and that you'd verify the greedy property shows real judgment, not pattern-matching. Connects to DP.
+
+## Union-Find (disjoint set union)
+
+**Why it matters:** The go-to structure for connectivity, grouping, and cycle-detection problems — near-constant-time operations that surprise people. A frequent graph-problem tool.
+
+**Detail:** **Union-Find (DSU)** maintains a collection of disjoint sets with two operations: **find** (which set is x in?) and **union** (merge two sets). With **path compression** (flatten the tree on find) and **union by rank/size** (attach smaller under larger), both run in near-O(1) amortized (inverse-Ackermann α(n), effectively constant). It's the efficient answer to dynamic connectivity ("are x and y connected?"), counting connected components, detecting cycles in an undirected graph, and Kruskal's MST.
+
+**Example:** "Number of connected components" or "are these accounts the same person (merge accounts)": union each connected pair, then count distinct roots — near-O(n) total. Detecting a cycle while building a graph: if union finds two nodes already in the same set, adding that edge creates a cycle.
+
+**Interview angle:** "How do you efficiently track connectivity / merge groups / detect cycles in an undirected graph?" → Union-Find with path compression + union by rank (near-O(1) amortized). Recognizing "grouping / connected / merge / cycle" → DSU, and naming the two optimizations, is the senior signal. Common problems: number of provinces, redundant connection, accounts merge, Kruskal's MST.
+
+## Shortest-path algorithms
+
+**Why it matters:** Weighted-graph shortest path is a common, named-algorithm topic. Choosing the right one (and knowing their constraints) signals real algorithmic grounding.
+
+**Detail:** **BFS** — shortest path in an **unweighted** graph (O(V+E)). **Dijkstra** — single-source shortest path with **non-negative** weights, using a min-heap (O((V+E) log V)); fails with negative edges. **Bellman-Ford** — handles **negative** edge weights and detects negative cycles, but slower (O(V·E)). **Floyd-Warshall** — all-pairs shortest paths via DP (O(V³)), good for dense graphs / small V. **A\*** — Dijkstra plus a heuristic to guide the search toward the goal (faster for pathfinding like maps/games when you have a good heuristic). Pick by: weighted vs not, negative edges, single-source vs all-pairs.
+
+**Example:** GPS routing on a road network → Dijkstra (or A* with a straight-line-distance heuristic for speed). A currency-arbitrage check (negative cycles) → Bellman-Ford. All-pairs distances in a small graph → Floyd-Warshall. Unweighted maze → plain BFS.
+
+**Interview angle:** "Which shortest-path algorithm and why?" → BFS (unweighted), Dijkstra (non-negative weights, heap), Bellman-Ford (negative edges / cycle detection), Floyd-Warshall (all-pairs), A* (heuristic-guided). Knowing **Dijkstra breaks with negative edges** (use Bellman-Ford) is the key discriminator. Connects to graphs/BFS-DFS and greedy (Dijkstra is greedy).
+
+## Bit manipulation
+
+**Why it matters:** Bitwise tricks enable O(1) space/time solutions and appear in optimization-flavored problems. Fluency signals low-level competence.
+
+**Detail:** Operating on individual bits with **AND, OR, XOR, NOT, shifts**. Key tricks: **XOR** of a value with itself is 0 and is commutative (find the unpaired element, swap without a temp), `x & (x-1)` clears the lowest set bit (count set bits / check power of two), `x & 1` tests parity, shifts multiply/divide by powers of two, and a **bitmask** represents a set of up-to-64 booleans in one integer (subset enumeration, bitmask DP). These give constant-space solutions and compact state representations.
+
+**Example:** "Find the single number where every other appears twice" → XOR all elements; pairs cancel to 0, leaving the unique value — O(n) time, O(1) space, no hashmap. "Is x a power of two?" → `x > 0 && (x & (x-1)) == 0`.
+
+**Interview angle:** "Can you do this without extra space using bit tricks?" → XOR for find-the-unique/pairing, `x&(x-1)` for set bits / power-of-two, bitmask for compact set state (and bitmask DP). The XOR-to-find-the-single-number trick is a classic. Worth knowing even if rarely the main topic — it's a frequent "optimize further" follow-up.
+
+## Prefix sums and difference arrays
+
+**Why it matters:** A simple precomputation that turns repeated range queries from O(n) each into O(1) — a high-leverage technique behind many "subarray/range" problems.
+
+**Detail:** A **prefix sum** array stores cumulative sums so any range sum is `prefix[j] - prefix[i-1]` in **O(1)** after O(n) preprocessing — instead of re-summing each query in O(n). It generalizes: prefix products, 2D prefix sums (submatrix sums in O(1)), and prefix-sum-plus-hashmap solves "count subarrays with sum k" in O(n). The complementary **difference array** applies many range *updates* in O(1) each, then reconstructs the final array in O(n) — efficient for batched range increments. Both trade O(n) space/precompute for fast queries/updates.
+
+**Example:** Many "sum of elements between i and j" queries → precompute prefix sums once, answer each in O(1). "Count subarrays summing to k" → prefix sums + a hashmap of seen prefix counts, O(n). Applying 1000 "add v to range [l,r]" updates → a difference array does each in O(1), then one O(n) pass materializes the result.
+
+**Interview angle:** "Optimize repeated range-sum queries / count subarrays with a target sum." → prefix sums (O(1) range queries after O(n) prep), prefix-sum + hashmap for subarray-sum-k, difference array for batched range updates. Recognizing "range sum / subarray sum" → prefix sums is the cue; it's a frequent building block. Connects to sliding window and the two-pointer family.
+
+## The senior coding-interview approach
+
+**Why it matters:** At senior level, *how* you solve a coding problem — communication, structure, testing — matters as much as reaching the answer. Strong engineers who jump straight to code (or freeze silently) underperform their ability.
+
+**Detail:** A reliable process: **(1) Clarify** the problem, inputs, constraints, and edge cases (don't assume — ask about input size, ranges, duplicates, empty/null); **(2) State a brute-force** approach and its complexity first (shows you can solve it, gives a baseline); **(3) Optimize** — identify the bottleneck and the applicable pattern (hashmap? sorting? two pointers? DP?), stating the improved complexity; **(4) Code** cleanly with good names, talking through it; **(5) Test** by walking through examples and edge cases (empty, single element, overflow, duplicates), fixing bugs you find. Communicate throughout — the interviewer is evaluating your reasoning, not just the final code. The input size often hints at the target complexity (n≤20 → exponential/bitmask OK; n≤10⁵ → need O(n log n) or better).
+
+**Example:** Given "two sum," you clarify (sorted? duplicates? one answer?), state the O(n²) brute force, then optimize to O(n) with a hashmap (explaining the complement insight), code it cleanly, and test with an empty array, a single element, and a no-solution case — narrating each step.
+
+**Interview angle:** This is the meta-skill of the whole category. Interviewers explicitly reward: clarifying before coding, stating brute-force-then-optimize with complexities, recognizing the pattern (the real value of knowing the patterns), clean communicated code, and self-testing edge cases. Using input-size as a complexity hint (n≤20 → exponential is fine) shows experience. Silent coding or jumping to a memorized solution without communicating reasoning is the senior-level anti-pattern. Connects to the pattern-recognition concept and to system design's clarify-first discipline.
+
+---
+
+**Related:** [System Design](#/system-design) · [System Design Playbook](#/system-design-playbook)

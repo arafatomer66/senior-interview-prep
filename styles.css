@@ -272,6 +272,21 @@ button { font-family: inherit; cursor: pointer; }
 
 .section-title { font-family: var(--mono); font-size: 11.5px; font-weight: 700; letter-spacing: 0.1em; color: var(--text-3); text-transform: uppercase; margin: 44px 0 16px; }
 
+.ref-banner {
+  display: flex; align-items: center; gap: 12px;
+  margin: 24px 0 8px; padding: 14px 18px;
+  background: linear-gradient(100deg, var(--accent-soft), var(--bg-card) 70%);
+  border: 1px solid var(--accent-line); border-radius: var(--radius-md);
+  color: var(--text-1); text-decoration: none;
+  transition: all var(--dur-base) var(--ease);
+}
+.ref-banner:hover { border-color: var(--accent); box-shadow: var(--glow); text-decoration: none; transform: translateY(-1px); }
+.ref-banner-icon { font-size: 20px; }
+.ref-banner-text { flex: 1; font-size: 14px; color: var(--text-2); }
+.ref-banner-text strong { color: var(--accent); }
+.ref-banner-arrow { color: var(--accent); font-weight: 700; }
+.nav-num { font-variant-numeric: tabular-nums; }
+
 .cat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
 .cat-card {
   display: block; position: relative; overflow: hidden;

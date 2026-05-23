@@ -121,3 +121,87 @@ The discipline of controlling how much traffic a client can send. It protects sy
 **Example:** A free tier gets 1k requests/day and 5 concurrent requests; a paid tier gets 1M/day and 100 concurrent. The system also caps its own calls to a paid geocoding API at that vendor's 50/sec limit to avoid overage charges.
 
 **Interview angle:** "How do limits enforce business rules, not just stability?" → quotas (billing/fairness over long windows), tiered plans, concurrency caps, and limiting your *own* outbound calls to paid/limited downstreams. Mentioning outbound rate limiting (respecting downstream limits) shows real production experience.
+
+## Fail-open vs fail-closed when the limiter is down
+
+**Why it matters:** The rate limiter has its own dependency (Redis). What happens when *it* fails decides whether a Redis blip becomes an outage or an open door. A subtle, high-signal design choice.
+
+**Detail:** **Fail-open** — if the limiter backend is unavailable, allow the request (prioritize availability; risk: no protection during the outage, so a flood gets through). **Fail-closed** — reject when the limiter can't decide (prioritize protection; risk: a Redis hiccup takes down all traffic). Most user-facing systems **fail open** (a brief loss of rate limiting beats a full outage), with a local fallback limit as a safety net; security-critical limits (login) may fail closed. The decision should be explicit, not accidental (a thrown exception that happens to block everything).
+
+**Example:** Redis becomes unreachable; a fail-open limiter logs the degradation and lets requests through (optionally applying a coarse local per-instance cap) rather than 500-ing every request. The team is alerted to the limiter outage separately.
+
+**Interview angle:** "Your rate limiter's Redis goes down — what should happen?" → a deliberate fail-open (with local fallback) vs fail-closed decision based on whether protection or availability matters more for that endpoint. Recognizing the limiter is itself a SPOF you must design around is the senior insight.
+
+## Weighted / cost-based rate limiting
+
+**Why it matters:** Not all requests cost the same. A flat "100 requests/min" treats a cheap health check and an expensive report-generation call identically, which under-protects the system.
+
+**Detail:** Assign each operation a **cost** (in tokens) proportional to the resources it consumes; a request deducts its cost from the bucket rather than a flat 1. Expensive endpoints (complex queries, exports, fan-out) cost more, so a client can make many cheap calls or few expensive ones within the same budget. This protects the actual bottleneck (CPU/DB) rather than raw request count. GraphQL APIs commonly use **query-cost analysis** (compute a query's cost from its shape/depth) to limit on cost, not request count.
+
+**Example:** A simple `GET` costs 1 token; a heavy aggregation export costs 50. A 1000-token/min budget allows 1000 cheap reads or 20 exports — bounding real load instead of letting 1000 exports through.
+
+**Interview angle:** "A client stays under your request limit but still overloads the DB — why, and how do you fix it?" → flat request limits ignore per-request cost; switch to weighted/cost-based limiting (or GraphQL query-cost analysis). Shows you limit the resource, not the request count.
+
+## GCRA (Generic Cell Rate Algorithm)
+
+**Why it matters:** A precise, memory-efficient alternative to token/leaky bucket used in production limiters (e.g., the throttled/redis-cell module). Knowing it signals depth beyond the textbook four.
+
+**Detail:** **GCRA** tracks a single value — the **theoretical arrival time (TAT)** of the next allowed request — instead of counters or timestamp logs. Each request checks the current time against the TAT (plus a tolerance for burst); if within budget, it's allowed and the TAT advances by the inter-request interval. It enforces a smooth rate with a configurable burst allowance, using O(1) memory per key and one comparison — efficient and exact, with no window-boundary problem.
+
+**Example:** Redis's `redis-cell` (`CL.THROTTLE`) implements GCRA: one atomic command returns allow/deny plus remaining quota and retry-after, with a single stored value per key — no timestamp log to grow.
+
+**Interview angle:** "Are there rate-limiting algorithms beyond bucket and window?" → GCRA (TAT-based, O(1) memory, exact, burst-tolerant). You won't usually implement it, but naming it and its single-value efficiency is a strong differentiator.
+
+## Local vs centralized limiting (the latency trade-off)
+
+**Why it matters:** Every centralized (Redis) check adds a network round trip to *every* request. At high throughput that latency and load matters, so seniors weigh accuracy against speed.
+
+**Detail:** **Centralized** (Redis) gives an accurate global limit but adds a round trip and makes Redis a hot dependency. **Local (in-process)** limiting is zero-latency but per-instance (N instances → N× the intended global limit). The pragmatic middle ground: **local token buckets that periodically sync/reconcile with a central store**, or allocate each instance a share of the global budget (global_limit / N, adjusted as instances scale). Accept slight inaccuracy for big latency/throughput wins.
+
+**Example:** Instead of a Redis call per request, each of 10 instances enforces a local bucket of 1/10th the global limit and periodically rebalances via Redis — near-correct global enforcement with almost no per-request latency.
+
+**Interview angle:** "Your Redis-backed limiter adds 2ms to every request at 100k RPS — reduce the cost." → local approximation (per-instance budget share) with periodic central reconciliation, trading exactness for latency. Knowing the accuracy-vs-latency trade-off (and that exact global limits are expensive) is the senior point.
+
+## Hot keys and sharding the limiter
+
+**Why it matters:** A single popular key (a celebrity user, a global limit) concentrates all its traffic on one Redis shard/counter — a hotspot that can bottleneck the limiter itself.
+
+**Detail:** When one rate-limit key receives enormous traffic, every request contends on the same counter (and the same shard), creating a hot key. Mitigations: **shard the counter** into N sub-counters (`key:0..N-1`, sum or check a random shard, dividing the limit by N), use **local pre-aggregation** before hitting the central store, or apply consistent-hash distribution. The classic celebrity problem: one account's limit key can't ride on a single counter at scale.
+
+**Example:** A global "1M req/min" limit on one Redis key serializes all increments on one shard. Splitting it into 100 sub-counters of 10k each spreads the load; a request increments a random sub-counter and is allowed if that sub-counter is under its share.
+
+**Interview angle:** "Your global rate-limit counter is a Redis hotspot — fix it." → shard the counter into sub-counters (limit/N each) and/or pre-aggregate locally. Recognizing that even the limiter has hot-key scaling problems is an advanced signal that connects to the hot-partition discussion in Database.
+
+## Client-side rate limiting and honoring limits
+
+**Why it matters:** Well-behaved clients reduce server load and avoid getting throttled. Seniors design SDKs/clients that respect limits, not just servers that enforce them.
+
+**Detail:** Clients should **self-throttle** (a local token bucket pacing outbound calls below the known limit), **honor `Retry-After`** on 429s with exponential backoff + jitter (never retry immediately into the limit), and read `RateLimit-Remaining`/`Reset` headers to slow down preemptively. This prevents retry storms and keeps the client within budget. Critical when *you* are the client of a third-party API with strict limits — exceeding them gets you blocked or billed.
+
+**Example:** An SDK calling a payment provider limited to 50/sec runs a local leaky bucket at 45/sec and, on a 429, waits the `Retry-After` duration with jitter — staying well within the provider's limit and never triggering a block.
+
+**Interview angle:** "How should a client behave against a rate-limited API?" → self-throttle below the limit, honor Retry-After with backoff+jitter, read rate-limit headers. Connects to retry storms (APIs) — naive clients retrying 429s immediately make everything worse.
+
+## Layering limits across granularities
+
+**Why it matters:** A single limit can't serve all goals at once. Real systems stack multiple limits at different scopes, and seniors design the layers coherently.
+
+**Detail:** Combine limits at several granularities, all enforced together: **global** (protect total system capacity / load shed), **per-user / per-API-key** (fairness + plan quotas), **per-IP** (anonymous abuse), **per-endpoint** (protect expensive routes), and **per-resource** (e.g., per-tenant). A request must pass all applicable limits. Order them cheap-to-expensive and reject at the first failure. This layering covers stability, fairness, security, and cost simultaneously — which no single limit does.
+
+**Example:** A request must satisfy: global capacity limit (stability), the user's plan quota (fairness/billing), a per-IP anonymous cap (abuse), and a per-endpoint cap on the expensive `/export` route — passing all four to proceed.
+
+**Interview angle:** "How do you cover abuse, fairness, and capacity with rate limiting at once?" → layered limits at multiple granularities (global / per-key / per-IP / per-endpoint), all checked per request. Showing that one limit can't do everything — and how the layers map to the different goals — ties the whole category together.
+
+## Adaptive (load-based) rate limiting
+
+**Why it matters:** Static limits are set for worst-case and waste capacity (or are too loose) the rest of the time. Adaptive limiting reacts to real system health — a more sophisticated, modern approach.
+
+**Detail:** Instead of a fixed threshold, **adapt the limit to current system load**: tighten when latency/error rate/CPU climb, loosen when there's headroom. Techniques include **AIMD** (additive-increase/multiplicative-decrease, like TCP congestion control), concurrency limits that auto-tune to the point of maximum throughput (e.g., Netflix's concurrency-limits / Little's Law-based), and shedding based on queue latency. This maximizes utilization while still protecting the system at the edge of capacity — closer to load shedding than fixed quotas.
+
+**Example:** A concurrency limiter starts at 50 in-flight requests; as observed latency rises (a sign of saturation) it multiplicatively backs off, and as latency stays low it additively probes higher — continuously finding the safe maximum throughput instead of a hardcoded guess.
+
+**Interview angle:** "Static limits are either too strict or too loose — what's better?" → adaptive limiting (AIMD / auto-tuned concurrency based on latency) that tracks real load, blurring into load shedding. Mentioning AIMD/congestion-control analogy or Little's Law is a strong senior signal and connects to backpressure (Scaling).
+
+---
+
+**Related:** [APIs & Backend Logic](#/apis-backend) · [Caching & CDN](#/caching-cdn) · [Load Balancing & Scaling](#/load-balancing-scaling) · [Security & RLS](#/security-rls)

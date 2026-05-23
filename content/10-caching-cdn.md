@@ -131,3 +131,77 @@
 **Example:** A cache showing a 20% hit rate and high evictions reveals the working set far exceeds cache memory — either increase memory, cache a smaller hot subset, or drop the cache for that data (it's adding latency, not removing it).
 
 **Interview angle:** "How do you know your cache is actually helping?" → measure hit rate, eviction rate, and latency impact; a low hit rate means it's overhead, not optimization. Treating caching as something to *measure and tune* (not fire-and-forget) is the senior mindset.
+
+## Read-through / write-through library caches vs cache-aside
+
+**Why it matters:** Cache-aside puts the cache logic in your application; read-through/write-through push it into the caching layer. Knowing the distinction clarifies who owns consistency.
+
+**Detail:** With **cache-aside**, the *app* checks the cache, fetches from the DB on miss, and populates it — the cache is a dumb store. With **read-through**, the *cache library/provider* sits inline and loads from the backing store on a miss transparently (the app just asks the cache). **Write-through** similarly has the cache propagate writes to the DB. Read/write-through centralizes the logic (less duplicated code, consistent behavior) but couples you to a cache that understands your data source; cache-aside is simpler and more flexible but repeats the pattern everywhere.
+
+**Example:** A read-through cache (e.g., a caching layer with a configured loader) means a service calls `cache.get(key)` and the cache itself queries the DB on a miss — versus cache-aside where every call site writes the check-miss-populate dance by hand.
+
+**Interview angle:** "Difference between cache-aside and read-through?" → who owns the load-on-miss logic (app vs cache layer). Cache-aside is the common default (flexible, survivable); read/write-through reduces boilerplate but couples the cache to the backing store. Knowing both exist is the signal.
+
+## Cache key design and normalization
+
+**Why it matters:** Poorly designed keys cause cache misses (same logical data under many keys) or collisions (different data under one key). Key design quietly determines hit rate.
+
+**Detail:** Keys must be **deterministic and normalized** — sort query params, lowercase where appropriate, and include every input that changes the result (user/locale/version) so identical requests map to one key and different ones don't collide. Namespace keys (`product:v2:42`) for clarity and bulk invalidation, and embed a **version** so a schema/format change cleanly invalidates old entries. Over-specific keys (including irrelevant params) fragment the cache and tank hit rate; under-specific keys serve wrong data.
+
+**Example:** `GET /search?b=2&a=1` and `?a=1&b=2` should hit the same cache entry — normalize by sorting params into `search:a=1&b=2`. Bumping a `v2` prefix on a format change instantly orphans all `v1` entries without scanning.
+
+**Interview angle:** "Your cache hit rate is low despite repeated requests — why?" → unnormalized keys fragmenting equivalent requests across many entries; normalize and include only result-affecting inputs. Versioned key prefixes for clean invalidation is a bonus.
+
+## Cache avalanche and TTL jitter
+
+**Why it matters:** Distinct from a single-key stampede — when *many* keys expire simultaneously (or the whole cache restarts), a flood hits the DB at once. A different failure mode seniors must separate.
+
+**Detail:** **Cache avalanche** is mass simultaneous expiry: keys set together (e.g., warmed in a batch with identical TTLs) all expire at the same instant, or the cache cluster restarts cold, dumping all traffic onto the DB. Mitigations: **TTL jitter** (randomize each TTL ±N% so expirations spread out), staggered warming, a multi-tier cache so a local layer absorbs the gap, and circuit-breaking/throttling DB load during a cold start. Contrast with stampede (one hot key) — avalanche is many keys at once.
+
+**Example:** 10,000 items cached during a deploy all get exactly 3600s TTL, so an hour later they expire in the same second → DB spike. Setting TTLs to `3600 ± random(300)` smears expirations across a 10-minute window, flattening the load.
+
+**Interview angle:** "Caching worked fine, then exactly an hour after deploy the DB spiked — why?" → cache avalanche from synchronized TTLs; fix with TTL jitter and staggered expiry. Distinguishing avalanche (many keys) from stampede (one key) is a sharp senior distinction.
+
+## Cache warming / preloading
+
+**Why it matters:** A cold cache after deploy/restart means every early request misses and hammers the DB. Proactively warming avoids the cold-start penalty.
+
+**Detail:** **Cache warming** pre-populates hot entries before they're requested — at startup, after a deploy, or ahead of a known traffic event (a sale, a launch). Approaches: a warmup job that loads the known-hot keys, replaying recent access logs, or keeping the cache external to app instances so deploys don't cold-start it. Trade-off: warming the *wrong* keys wastes effort and memory; warm only the genuinely hot working set. Especially important for caches whose miss path is expensive.
+
+**Example:** Before a flash sale, a job preloads the featured products into Redis so the opening-second surge hits a warm cache instead of stampeding the DB. Using an external Redis (not in-process) means rolling deploys don't reset the cache at all.
+
+**Interview angle:** "After every deploy your latency spikes for a few minutes — why and fix?" → cold in-process cache; warm it on startup or externalize the cache so deploys don't reset it. Connects to stampede/avalanche (a cold cache is avalanche-prone).
+
+## Tag-based / surrogate-key invalidation
+
+**Why it matters:** Invalidating *derived* data is the hard part of caching. Tagging cached entries lets you purge by relationship rather than enumerating keys — a real-world CDN and app-cache technique.
+
+**Detail:** Attach **tags / surrogate keys** to cached entries (`product:42`, `category:books`); on a change, purge everything tagged with the affected entity in one operation, instead of tracking and deleting every individual key. CDNs (Fastly, Cloudflare) support **surrogate-key / cache-tag purging** for exactly this — purge all pages tagged `product:42` when that product changes. Solves the "which cache entries depend on this data?" problem that plagues explicit invalidation.
+
+**Example:** A product appears on its detail page, three category pages, and the homepage — all tagged `product:42`. When it changes, one tag purge clears all of them, versus hunting down five separate cache keys (and missing one, serving stale data).
+
+**Interview angle:** "How do you invalidate every cached page that shows a product when it changes?" → tag/surrogate-key invalidation (purge by tag), not per-key tracking. This directly answers the "invalidating derived data is hard" problem raised earlier and shows CDN-level operational knowledge.
+
+## Content-negotiated caching and the Vary header
+
+**Why it matters:** Caching responses that differ by request headers (language, encoding, device) requires varying the cache key — get it wrong and you serve the wrong variant to users.
+
+**Detail:** The **`Vary`** response header tells caches which request headers affect the response, so the cache stores and serves separate variants per value (`Vary: Accept-Encoding` → separate gzip/brotli/identity copies; `Vary: Accept-Language` → per-language). Over-varying (e.g., `Vary: User-Agent`, which has near-infinite values) explodes the cache into countless variants and destroys hit rate. Prefer normalizing inputs (bucket User-Agent into device classes) over varying on high-cardinality headers.
+
+**Example:** `Vary: Accept-Encoding` correctly serves a gzipped copy to clients that accept gzip and an uncompressed copy to those that don't. `Vary: User-Agent` would create a distinct cache entry per browser version string — millions of variants, ~0% hit rate.
+
+**Interview angle:** "How does a CDN cache a response that differs by language or compression, and what's the trap?" → `Vary` header creates per-value variants; the trap is varying on high-cardinality headers (User-Agent) which fragments the cache. Connects to the cardinality concern in Observability.
+
+## CDN cache hierarchy and origin shield
+
+**Why it matters:** A CDN isn't one cache — it's tiers, and a thundering herd can still reach your origin if every edge misses at once. Seniors know the origin-protection layer.
+
+**Detail:** CDNs have many edge PoPs; if a popular object expires, *every* edge could independently miss and stampede the origin. An **origin shield** (a designated mid-tier cache that all edges fetch through) collapses those misses into a single origin request, protecting the origin and improving the offload ratio. Combined with stale-while-revalidate at the edge, the origin sees minimal traffic even during mass expiry. This is CDN-layer stampede protection, analogous to request coalescing at the app cache.
+
+**Example:** A viral video's manifest expires; without a shield, 200 edge PoPs each fetch from origin (200 simultaneous requests). With an origin shield, all 200 edges fetch through one mid-tier node that makes a single origin request and fans the result back out.
+
+**Interview angle:** "Even with a CDN, a popular asset expiring spikes your origin — why and fix?" → independent edge misses stampede the origin; add an origin shield (mid-tier collapse) plus stale-while-revalidate. Knowing the CDN tier structure and origin shield is strong edge-caching depth.
+
+---
+
+**Related:** [Database & Storage](#/database-storage) · [Load Balancing & Scaling](#/load-balancing-scaling) · [System Design](#/system-design) · [Frontend](#/frontend)

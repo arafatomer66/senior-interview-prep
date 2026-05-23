@@ -151,3 +151,57 @@ How a team turns commits into shipped software repeatedly and safely. Senior que
 **Example:** The pipeline canaries to 5%, queries Prometheus for error-rate delta over 10 minutes, automatically rolls back if it exceeds a threshold, and otherwise promotes to 100% — no human watching dashboards at 2am.
 
 **Interview angle:** "How do you deploy frequently without it being scary?" → automated progressive delivery with metric-gated promotion/rollback + flags + fast artifact rollback. The whole CI/CD philosophy: make deploys small, reversible, and automatic so they're routine, not events.
+
+## Flaky tests and test reliability
+
+**Why it matters:** Flaky tests (pass/fail nondeterministically) are CI poison — they erode trust, get ignored or retried until green, and let real bugs through. Managing them is a practical senior responsibility.
+
+**Detail:** Flakiness comes from timing/race conditions, test interdependence (shared state, ordering), real network/clock/randomness, and resource contention. The danger is cultural: once people habitually re-run "until it passes," a flaky test masks genuine failures and the suite loses credibility. Handle it by: making tests deterministic (control time/randomness, mock external deps, isolate state, avoid `sleep` → wait-for-condition), **quarantining** known-flaky tests out of the blocking path (tracked for fixing, not deleted), detecting flakiness automatically (re-run analysis), and treating flaky tests as bugs with owners — not background noise.
+
+**Example:** A test that asserts a result after a fixed `sleep(500ms)` flakes on a slow CI runner; replacing the sleep with a poll-until-ready (with timeout) makes it deterministic. A flaky integration test is quarantined (still runs, but non-blocking) and ticketed, so it stops blocking everyone's merges while it's being fixed.
+
+**Interview angle:** "How do you deal with flaky tests?" → fix root causes (determinism: control time/randomness, isolate state, wait-for-condition not sleep), quarantine known-flaky out of the blocking path while tracking them, and treat flakiness as a real bug — because "retry until green" trains people to ignore failures. The cultural-damage point is the senior insight. Connects to the test pyramid.
+
+## Static analysis and quality gates
+
+**Why it matters:** Automated code analysis in the pipeline catches whole classes of issues before review, freeing humans for design and letting standards scale across a team.
+
+**Detail:** Shift quality left with automated **pipeline gates**: **linters/formatters** (style — so reviewers don't bikeshed), **static analysis** (bug patterns, complexity, dead code), **SAST** (security vulnerabilities in your code), **dependency/CVE scanning** and **secret scanning** (supply-chain + leaked credentials), and **coverage thresholds**. These run on every PR and *block* merge on violations, enforcing standards uniformly without relying on a human to remember. Calibrate gates to be actionable (not noisy) — an over-strict or false-positive-heavy gate gets bypassed. The goal: humans review logic and design; machines enforce the mechanical stuff.
+
+**Example:** A PR pipeline runs the formatter, a linter, a SAST scan, dependency CVE check, and secret scanning; a hardcoded API key or a SQL-injection pattern fails the build before a human even looks — so review focuses on whether the *design* is right, not on catching a missed lint.
+
+**Interview angle:** "What automated checks gate your PRs and why?" → lint/format (free up reviewers), static analysis + SAST (bugs/security), dependency + secret scanning (supply chain), coverage thresholds — blocking merge, calibrated to stay actionable. Tying it to "machines do mechanical checks so humans review design" connects to code review. Connects to supply-chain/secrets (Security).
+
+## Automated dependency updates
+
+**Why it matters:** Dependencies constantly ship security patches and updates; falling behind accrues risk and painful big-bang upgrades. Automating this is a modern supply-chain hygiene practice.
+
+**Detail:** Tools like **Dependabot / Renovate** automatically open PRs to bump dependencies (especially security patches), running the full test suite so safe updates can be reviewed/merged routinely. This keeps you current in small increments (avoiding the dreaded "we're 3 major versions behind and can't upgrade") and surfaces vulnerable dependencies promptly (a key supply-chain defense). Tune it (group minor updates, schedule, auto-merge low-risk patches with green CI) so it's a steady trickle, not noise. Pairs with a lockfile (reproducibility) and CVE scanning (prioritize security bumps).
+
+**Example:** Renovate opens a PR bumping a library with a published CVE; CI runs the tests, they pass, and the patch is merged the same day — versus discovering months later that you're on a known-vulnerable version and facing a risky multi-version jump to escape it.
+
+**Interview angle:** "How do you keep dependencies current and secure?" → automated update PRs (Dependabot/Renovate) with full CI, small frequent bumps (avoid big-bang upgrades), prioritized by CVE scanning, with a lockfile for reproducibility. Connects to supply-chain security (Security) and the cost of falling behind.
+
+## Ephemeral preview environments
+
+**Why it matters:** Testing a change in a realistic environment *before* merge catches integration issues early and speeds review. Per-PR preview environments are an increasingly standard senior-team practice.
+
+**Detail:** Spin up a **temporary, isolated environment per pull request** (deployed automatically from the PR's build), so reviewers and QA can interact with the actual running change — not just read the diff — and integration/E2E tests run against a prod-like deployment. Torn down on merge/close. Enabled by IaC (define the environment as code) and containerization (fast, reproducible spin-up). Benefits: catch issues pre-merge, enable stakeholder/designer review of real UI, run E2E in isolation. Trade-off: infra cost and provisioning speed, so they must be cheap to create/destroy (ephemeral, namespaced).
+
+**Example:** Opening PR #482 automatically deploys `pr-482.preview.example.com` with that branch's code; the reviewer clicks through the actual feature, automated E2E runs against it, and the environment is destroyed when the PR merges — no shared staging contention, no "works on my machine."
+
+**Interview angle:** "How do you let reviewers test a change before it merges?" → ephemeral per-PR preview environments (auto-deployed, prod-like, torn down on close), powered by IaC + containers, running E2E in isolation. Knowing they must be cheap/ephemeral and that they reduce shared-staging contention is the senior nuance. Connects to IaC and environment parity.
+
+## Merge queues and avoiding broken main
+
+**Why it matters:** Even with green PRs, concurrently-merged changes can interact to break `main` ("semantic merge conflicts"). Merge queues are the scaling fix that high-velocity teams need.
+
+**Detail:** Two PRs each pass CI against `main` independently, but combined they break it (one renamed a function the other started calling) — `main` goes red despite both being "green." A **merge queue** serializes merges: it tests each PR *against the result of the ones ahead of it* in the queue (the actual post-merge state) before landing, so `main` stays green. It batches/pipelines these tests for throughput. This solves the "green PR still breaks main" problem that worsens as more developers merge concurrently, and keeps trunk-based development viable at scale (a always-deployable `main`).
+
+**Example:** PR-A (passing) renames `getUser`; PR-B (passing) adds a call to `getUser`. Merged independently, `main` breaks. A merge queue tests PR-B against a `main` that already includes PR-A, catches the now-broken call, and blocks it — keeping `main` green and deployable.
+
+**Interview angle:** "Both PRs passed CI but main broke after merging — why and how do you prevent it?" → they were tested against an *old* main, not against each other (semantic merge conflict); a merge queue serializes and tests each against the actual post-merge state. Recognizing this failure mode and the merge-queue fix is a strong signal for high-velocity teams. Connects to trunk-based development and keeping main always-releasable.
+
+---
+
+**Related:** [Hosting & Deployment](#/hosting-deployment) · [Security & RLS](#/security-rls) · [Database & Storage](#/database-storage)

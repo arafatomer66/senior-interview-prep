@@ -131,3 +131,77 @@ Distributing traffic across many machines and growing capacity with demand. Seni
 **Example:** Under a flash-sale spike, the system sheds analytics and recommendation calls (503) and queues checkout with bounded backpressure, keeping the money-making path alive while autoscaling catches up — instead of every request failing.
 
 **Interview angle:** "Traffic spikes 50× instantly — autoscaling can't keep up in time. What happens?" → load shedding + backpressure + concurrency limits + degrading optional features, so critical paths survive. The insight that *autoscaling has lag and you need a self-protection layer beneath it* is a strong senior signal, tying scaling to reliability.
+
+## Consistent hashing
+
+**Why it matters:** The algorithm that makes distributed caches, sharded stores, and hash-based load balancing survive node changes without remapping everything. A staple distributed-scaling question.
+
+**Detail:** Naive `hash(key) % N` remaps *almost every* key when N changes (add/remove a node), causing a cache-wide miss storm or massive data reshuffling. **Consistent hashing** places nodes and keys on a hash ring; a key belongs to the next node clockwise, so adding/removing a node only remaps keys in *one segment* (~1/N of keys), not all of them. **Virtual nodes** (each physical node mapped to many ring points) smooth out uneven distribution and load.
+
+**Example:** A 10-node cache cluster using `% N` loses ~90% of cached entries when one node is added (every key remaps). With consistent hashing, adding the 11th node only moves ~1/11 of keys — the rest stay put, so the cache stays warm.
+
+**Interview angle:** "You add a node to your cache cluster and hit rate collapses — why and fix?" → modulo hashing remaps all keys; use consistent hashing (with virtual nodes) so only ~1/N move. Used by Cassandra, DynamoDB, memcached clients, and L7 hash balancing — naming virtual nodes is the depth signal.
+
+## Queue-based load leveling
+
+**Why it matters:** When demand spikes faster than you can scale, a queue absorbs the burst and lets consumers process at a sustainable rate — a fundamental scaling/resilience pattern.
+
+**Detail:** Instead of every request synchronously hitting the backend, place a **queue** between producers and consumers. Bursts accumulate in the queue (which scales cheaply) while consumers drain it at their steady capacity — decoupling arrival rate from processing rate. This protects the backend from spikes, smooths load, and lets you scale consumers independently. Trade-off: added latency (async) and the queue itself must be monitored (growing backlog = under-capacity signal, and a scaling trigger).
+
+**Example:** An image-processing service can handle 100 jobs/sec; a viral upload spike sends 10,000/sec. A queue buffers the surge and workers drain it at 100/sec (a temporary backlog), instead of the backend collapsing under 100× load. Queue depth then drives worker autoscaling.
+
+**Interview angle:** "Traffic spikes far faster than autoscaling can react — how do you not fall over?" → queue-based load leveling: buffer the burst, process at sustainable rate, scale consumers on queue depth. Connects to async processing (APIs, System Design) and backpressure — the queue *is* the buffer that makes bursty load survivable.
+
+## CQRS and read/write separation
+
+**Why it matters:** Reads and writes often have wildly different scale and shape; separating them lets each scale independently — a key pattern for high-scale read-heavy systems.
+
+**Detail:** **CQRS** (Command Query Responsibility Segregation) splits the write model (commands — normalized, transactional) from the read model (queries — denormalized, optimized for how data is displayed), often in separate stores kept in sync via events. Reads scale out massively on cheap denormalized replicas/projections without contending with writes; writes stay clean and consistent. Cost: complexity and eventual consistency between the write and read sides. Pairs naturally with event sourcing.
+
+**Example:** An e-commerce order service writes normalized orders (command side) and asynchronously projects them into a denormalized "order history" read store optimized for the UI — so millions of history reads never touch or slow the transactional write path.
+
+**Interview angle:** "Reads and writes have very different scale/shape — how do you design for that?" → CQRS: separate read/write models (and stores), synced via events, accepting eventual consistency on the read side. Knowing the eventual-consistency cost and the event-sync mechanism is the senior depth.
+
+## Scaling stateful systems
+
+**Why it matters:** Stateless tiers scale trivially; the real difficulty (and the most interesting scaling questions) is scaling the *stateful* parts. Seniors must articulate why and how.
+
+**Detail:** Stateful systems (databases, stateful caches, WebSocket servers, leader-based services) can't just add interchangeable instances — the state must be **partitioned (sharded)** across nodes, **replicated** for availability, and rebalanced as nodes change, all while preserving consistency. This brings shard-key selection, hot partitions, cross-shard queries/transactions, replication lag, and rebalancing — the genuinely hard problems. The standard playbook: keep services stateless wherever possible and concentrate the unavoidable state in purpose-built systems (sharded DBs, distributed caches) that handle partitioning/replication for you.
+
+**Example:** Scaling 1M concurrent WebSocket connections: the connection state is inherently per-server, so you shard users across servers and use a Redis pub/sub backplane to route messages between them — versus a stateless HTTP tier where you'd just add boxes behind an LB.
+
+**Interview angle:** "Why is scaling the database (or WebSocket layer) harder than the web tier?" → state must be sharded + replicated + rebalanced with consistency, vs interchangeable stateless instances. The strategy — minimize state, push the rest into systems built to partition it — is the senior answer. Connects to sharding/replication (Database) and WebSockets (Networking).
+
+## Scaling the load balancer and the entry tier
+
+**Why it matters:** The load balancer can itself become the bottleneck or SPOF. Seniors know the LB isn't magic — it has limits and needs its own scaling/redundancy.
+
+**Detail:** A single LB has finite throughput/connections and is a SPOF. Scale and harden the entry tier with: **redundant LBs** (active-active or active-passive), **DNS round-robin / GeoDNS** distributing across multiple LB IPs, and **anycast** (the same IP announced from many locations; the network routes to the nearest, giving distribution + failover at the IP layer). For extreme scale, **DSR (direct server return)** lets backends respond directly to clients, bypassing the LB on the return path. The entry tier is a layered hierarchy (DNS → anycast → regional LBs → instances), not one box.
+
+**Example:** A global service uses anycast IPs at the edge (routing users to the nearest PoP and surviving a PoP failure transparently), behind which each region runs redundant L7 load balancers over the instance fleet — no single LB or IP is a chokepoint or SPOF.
+
+**Interview angle:** "Isn't the load balancer itself a single point of failure / bottleneck?" → yes; scale it with redundant LBs + DNS/anycast tiers (and DSR for return-path offload at extreme scale). Recognizing the LB's own limits and the layered entry hierarchy is a strong signal. Connects to global load balancing and DNS (Networking).
+
+## Cell-based architecture and shuffle sharding
+
+**Why it matters:** Beyond raw scale, large systems isolate failure into independent "cells" so one bad tenant or failure can't take everyone down — a sophisticated availability-at-scale pattern (used heavily at AWS).
+
+**Detail:** **Cell-based architecture** partitions the system into independent, full-stack **cells** (each with its own LB, compute, and data), routing each customer/tenant to one cell. A failure (bad deploy, poison workload, overload) is contained to that cell, so the blast radius is `1/number-of-cells` instead of everyone. **Shuffle sharding** assigns each tenant a random *combination* of nodes so that even overlapping tenants rarely share their full set — dramatically reducing the chance one abusive tenant degrades another. Together they bound blast radius and isolate noisy neighbors.
+
+**Example:** A platform with 8 cells routes tenants across them; a poison request that crashes a cell affects only ~1/8 of customers. Shuffle sharding gives each tenant a unique mix of workers so a single overwhelming tenant collides with very few others.
+
+**Interview angle:** "How do you keep one bad tenant or a bad deploy from taking down all customers at scale?" → cell-based architecture (isolated full-stack cells, blast radius = 1/cells) + shuffle sharding (randomized node sets minimize overlap). A high-end answer connecting scaling to blast-radius isolation (Availability, bulkheads).
+
+## Connection management during scaling events
+
+**Why it matters:** Scaling in/out and deploys constantly add and remove instances; mishandling in-flight connections drops user requests. Graceful connection handling is what makes elastic scaling invisible to users.
+
+**Detail:** When the LB removes an instance (scale-in, deploy, health failure), it must **drain connections** — stop sending new requests but let in-flight ones finish within a timeout — and the instance handles **SIGTERM** with graceful shutdown (finish work, close cleanly). On scale-*out*, new instances must pass **readiness** checks (warmed up, dependencies connected) before receiving traffic, or early requests fail. Also mind long-lived connections (WebSockets, HTTP keep-alive) that pin clients to instances being removed — they need reconnection logic. Cleanly managing the connection lifecycle is what makes autoscaling seamless.
+
+**Example:** Autoscaling removes 5 instances at off-peak: the LB drains them (in-flight requests complete over ~30s) while routing new traffic to survivors, and each instance shuts down gracefully on SIGTERM — users notice nothing. Without draining, those 5 instances' in-flight requests would error.
+
+**Interview angle:** "What happens to requests on an instance when autoscaling removes it?" → connection draining + graceful SIGTERM shutdown; new instances gated by readiness on scale-out. Long-lived connections need reconnection handling. Ties scaling to zero-downtime deploys (Hosting) and the readiness-vs-liveness distinction.
+
+---
+
+**Related:** [Database & Storage](#/database-storage) · [Caching & CDN](#/caching-cdn) · [Availability & Recovery](#/availability-recovery) · [Concurrency & Distributed Systems](#/concurrency-distributed) · [System Design](#/system-design)

@@ -161,3 +161,47 @@ Security is not a feature you add at the end — it's a property of how the whol
 **Example:** Threat-modeling a payments flow surfaces that the refund endpoint lacks an authorization check on *who* can refund *which* order (an elevation/access-control threat) — caught at design time, before code.
 
 **Interview angle:** "How do you build security in from the start?" → threat modeling (STRIDE), trust boundaries, secure defaults, fail-closed, least privilege, never DIY crypto. Demonstrates security as a design discipline, not a final-step scan. The "don't invent your own crypto" line is expected.
+
+## Insecure deserialization
+
+**Why it matters:** Deserializing untrusted data into objects is a powerful, often-overlooked vulnerability class that can lead to remote code execution. It's an OWASP category (Software & Data Integrity Failures) seniors should recognize.
+
+**Detail:** **Insecure deserialization** occurs when an app deserializes attacker-controlled data using a format/library that can instantiate arbitrary objects or invoke code during deserialization (Java native serialization, Python `pickle`, PHP `unserialize`, some YAML loaders). A crafted payload can trigger **remote code execution**, object injection, or tampering. Defenses: **never deserialize untrusted input** with these powerful formats; prefer simple data formats (JSON with explicit schema validation) that don't instantiate arbitrary types; if you must, use allow-listed types, integrity checks (signatures), and sandboxing. Treat any serialized blob from a client/queue/cookie as untrusted.
+
+**Example:** An app stores session state as a Java-serialized object in a cookie; an attacker crafts a malicious serialized payload that, when deserialized, executes code on the server (a classic RCE gadget chain). Using a signed JSON token validated against a schema — never native deserialization of client data — eliminates the vector.
+
+**Interview angle:** "What's the risk of deserializing data from a client/queue, and how do you mitigate it?" → insecure deserialization → potential RCE/object injection (Java/pickle/PHP); never deserialize untrusted data with type-instantiating formats — use schema-validated JSON, integrity signatures, type allow-lists. Naming `pickle`/Java-serialization RCE specifically signals real security awareness. Connects to input validation and supply-chain.
+
+## Security testing: SAST, DAST, pentest, bug bounty
+
+**Why it matters:** Finding vulnerabilities requires layered testing approaches, each catching different things. Seniors know the toolkit and that no single method suffices.
+
+**Detail:** **SAST** (static analysis) scans source code for vulnerability patterns — early, broad, but false-positive-prone and misses runtime/config issues. **DAST** (dynamic analysis) tests the running app from the outside (like an attacker) — catches runtime/config flaws but is shallower on code paths. **IAST** combines both via instrumentation. **Penetration testing** — skilled humans actively attack the system, finding logic flaws and chained exploits tools miss (periodic, expensive). **Bug bounty** — crowdsourced researchers continuously probe production for rewards (broad, ongoing, pay-per-find). **Dependency/container scanning** covers third-party risk. Layer them: automated SAST/DAST + dependency scanning in CI (continuous, cheap) plus periodic pentests and an ongoing bug bounty (human depth) — defense in depth applied to *testing*.
+
+**Example:** SAST in CI flags a SQL-injection pattern in a new PR (early); DAST against staging catches a misconfigured security header (runtime); an annual pentest discovers a business-logic flaw letting users escalate privileges (human insight); the bug bounty surfaces an IDOR in production that all the automated tools missed.
+
+**Interview angle:** "How do you find security vulnerabilities in your system?" → layered: SAST (code) + DAST (running app) + dependency/container scanning in CI, plus periodic pentests and a bug bounty for human depth; no single method is sufficient. Knowing SAST-vs-DAST (static code vs running app, and their respective blind spots) is the discriminator. Connects to quality gates (CI/CD) and threat modeling.
+
+## Compliance, privacy, and PII handling
+
+**Why it matters:** Regulations (GDPR, CCPA, PCI-DSS, HIPAA, SOC 2) impose real engineering requirements, and mishandling personal data carries legal and financial risk. Seniors must design with these constraints, not bolt them on.
+
+**Detail:** Key obligations seniors design for: **data minimization** (collect only what's needed), **purpose limitation**, **right to access/erasure** (GDPR "right to be forgotten" → you must be able to *find and delete* a user's data everywhere, including backups/derived stores — hard if not designed in), **consent tracking**, **data residency** (some data must stay in-region), **breach notification** timelines, and **encryption + access controls + audit logs** as table stakes. For payment data, **PCI-DSS** pushes you to *never store* card numbers — use a provider's tokenization so sensitive data never touches your systems. **PII** should be classified, minimized, encrypted, access-logged, and ideally **tokenized/pseudonymized** so a breach exposes tokens, not identities. SOC 2 is about demonstrating controls (access, change management, monitoring) to enterprise customers.
+
+**Example:** GDPR "delete my account" requires erasing the user across the primary DB, search index, analytics, caches, and backups — feasible only if you tracked where PII lives and designed for deletion. For payments, you store an opaque token from Stripe instead of the card number, so a DB breach leaks no card data (and you avoid most PCI scope).
+
+**Interview angle:** "How does GDPR/PCI affect your system design?" → data minimization, the ability to *find and delete* all of a user's PII (designed in, not retrofitted — backups/derived stores make it hard), residency, consent/audit, encryption; for cards, tokenize via a provider (never store PANs). Recognizing right-to-erasure as an *architecture* problem (data sprawl) and tokenization to shrink breach/PCI scope is the senior signal. Connects to encryption and audit logging.
+
+## Key management: KMS, envelope encryption, rotation
+
+**Why it matters:** Encryption is only as strong as its key management — "where are the keys and who can use them?" is the real security question. A frequent depth probe beyond "we encrypt data."
+
+**Detail:** Keys live in a **Key Management Service (KMS / HSM)** — hardware-backed, access-controlled, audited — never in code or alongside the data. **Envelope encryption** is the standard pattern: a **data encryption key (DEK)** encrypts the data, and a **key encryption key (KEK)** in the KMS encrypts the DEK; you store the encrypted DEK with the data, and only the KMS (with proper IAM permission) can unwrap it. This means you never expose the master key, can encrypt large data efficiently (symmetric DEK) while controlling access centrally (KEK), and **rotate** the KEK without re-encrypting all data (re-wrap the DEKs). Access to *use* a key is IAM-controlled and audited, so "encrypted at rest" actually means "an attacker also needs KMS permission to decrypt."
+
+**Example:** S3/RDS encryption uses envelope encryption: a per-object/volume DEK encrypts the data, the KMS KEK wraps the DEK, and decrypting requires both the encrypted DEK and IAM permission to call KMS — so stealing the storage alone yields ciphertext. Rotating the KEK re-wraps DEKs without rewriting petabytes of data, and every key use is logged for audit.
+
+**Interview angle:** "Where do encryption keys live and how do you rotate them?" → in a KMS/HSM (never in code/with the data), using envelope encryption (DEK encrypted by a KMS-held KEK), with IAM-gated, audited key *usage* and KEK rotation that re-wraps DEKs (no mass re-encryption). Knowing envelope encryption and that key *usage* is access-controlled (so at-rest encryption needs KMS permission to defeat) is real depth. Connects to encryption at rest (above) and shared responsibility (Cloud).
+
+---
+
+**Related:** [Auth & Permissions](#/auth-permissions) · [APIs & Backend Logic](#/apis-backend) · [Networking](#/networking) · [Rate Limiting](#/rate-limiting)
